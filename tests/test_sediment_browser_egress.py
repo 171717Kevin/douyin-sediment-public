@@ -7,6 +7,7 @@ from douyin_wiki.adapters.egress import HostLedger, install_browser_guard
 from douyin_wiki.adapters.egress_proxy import browser_network, proxy_options
 
 
+@pytest.mark.local_browser_profile
 @pytest.mark.parametrize(
     "url",
     [

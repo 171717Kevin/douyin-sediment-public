@@ -90,7 +90,10 @@ exclude = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-markers = ["live: requires network, browser cookies, and real external tools"]
+markers = [
+    "live: requires network, browser cookies, and real external tools",
+    "local_browser_profile: may launch a persistent Chromium with a temporary profile and the local egress proxy only",
+]
 
 [tool.ruff]
 line-length = 100

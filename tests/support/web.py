@@ -6,8 +6,41 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from douyin_wiki.config import AppConfig
-from douyin_wiki.models import EntryRecord, RetentionPolicy
+from douyin_wiki.models import AuthCheckResult, EntryRecord, RetentionPolicy
 from douyin_wiki.service import DouyinWikiService
+
+
+class OfflineBrowserAdapter:
+    """Stands in for a Douyin browser adapter; reports a session that was never set up.
+
+    The real adapters open www.douyin.com in a persistent Chromium, so web tests must
+    not get them by default. Anything beyond ``check_auth`` fails loudly.
+    """
+
+    def __init__(self, scope: str) -> None:
+        self.scope = scope
+        self.check_calls: list[dict] = []
+
+    async def check_auth(self, **kwargs) -> AuthCheckResult:
+        self.check_calls.append(kwargs)
+        return AuthCheckResult(
+            scope=self.scope,
+            state="missing",
+            ok=False,
+            cookie_source="offline-test-profile",
+            message="专用浏览器会话尚未初始化（测试替身）",
+            action="douyin-wiki auth douyin",
+        )
+
+
+def offline_browser_adapters() -> dict[str, OfflineBrowserAdapter]:
+    return {
+        "downloader": OfflineBrowserAdapter("video"),
+        "image_note_downloader": OfflineBrowserAdapter("image_note"),
+        "creator_adapter": OfflineBrowserAdapter("creator"),
+        "favorites_adapter": OfflineBrowserAdapter("favorites"),
+        "collection_adapter": OfflineBrowserAdapter("collection"),
+    }
 
 
 def local_client(app, **kwargs):
@@ -79,7 +112,7 @@ inspirations:
         vault_path=vault,
         embeddings={"provider": "offline", "fallback_dimensions": 32},
     )
-    service = DouyinWikiService(config)
+    service = DouyinWikiService(config, **offline_browser_adapters())
     service.database.initialize()
     now = datetime.now(UTC)
     entry = EntryRecord(
