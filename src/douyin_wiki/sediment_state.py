@@ -12,6 +12,7 @@ from itertools import zip_longest
 from pathlib import Path
 
 from .database import STATE_SCHEMA_VERSION, Database
+from .sediment_platforms import DOUYIN
 
 _CHILDREN = ("import_source_feedback", "import_source_removed", "import_attachments")
 _REBUILD = ("import_items", *_CHILDREN, "import_failures")
@@ -173,8 +174,6 @@ def _columns(conn: sqlite3.Connection, table: str) -> str:
 
 
 def _rebuild(conn: sqlite3.Connection) -> None:
-    from .import_batch import PLATFORM
-
     definitions = _definitions()
     for name in _REBUILD:
         conn.execute(definitions[name].replace(name, f"new_{name}", 1))
@@ -182,7 +181,7 @@ def _rebuild(conn: sqlite3.Connection) -> None:
         columns = _columns(conn, name)
         conn.execute(
             f"INSERT INTO new_{name} (platform,{columns}) "
-            f"SELECT ?,{columns} FROM {name} ORDER BY rowid", (PLATFORM,)
+            f"SELECT ?,{columns} FROM {name} ORDER BY rowid", (DOUYIN.key,)
         )
     for name in (*_CHILDREN, "import_items", "import_failures"):
         conn.execute(f"DROP TABLE {name}")
@@ -196,8 +195,6 @@ def _rebuild(conn: sqlite3.Connection) -> None:
 def _verify(
     conn: sqlite3.Connection, backup: Database, counts: dict[str, int], state: State
 ) -> None:
-    from .import_batch import PLATFORM
-
     _foreign_keys(conn)
     if _counts(conn) != counts or _detect(conn) != state:
         raise _Mismatch
@@ -210,7 +207,7 @@ def _verify(
             for original, migrated in zip_longest(before, after):
                 if original is None or migrated is None:
                     raise _Mismatch
-                expected = tuple(original) + ((PLATFORM,) if extra else ())
+                expected = tuple(original) + ((DOUYIN.key,) if extra else ())
                 if expected != tuple(migrated):
                     raise _Mismatch
 

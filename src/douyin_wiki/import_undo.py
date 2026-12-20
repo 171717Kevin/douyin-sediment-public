@@ -52,8 +52,9 @@ class ImportUndo:
                 "SELECT * FROM import_undo_runs WHERE batch_id=?", (batch_id,)
             ).fetchone()
             attachments = conn.execute(
-                "SELECT * FROM import_attachments WHERE batch_id=? ORDER BY work_id,name",
-                (batch_id,),
+                "SELECT * FROM import_attachments WHERE batch_id=? AND platform=? "
+                "ORDER BY work_id,name",
+                (batch_id, self.batches.platform.key),
             ).fetchall()
         if any(row["state"] in {"pending", "writing"} for row in rows):
             raise UndoConflict("批次仍有待处理条目")
@@ -116,7 +117,7 @@ class ImportUndo:
 
         def restore(text):
             try:
-                return restore_imported_rows(text, sources)
+                return restore_imported_rows(text, sources, platform=self.batches.platform)
             except ChecklistConflict as exc:
                 raise UndoConflict(str(exc)) from exc
 
@@ -204,8 +205,8 @@ class ImportUndo:
             with self.batches.db.connect() as conn:
                 conn.execute(
                     "UPDATE import_items SET state='undone',synced=1 "
-                    "WHERE batch_id=? AND state='imported'",
-                    (batch_id,),
+                    "WHERE batch_id=? AND platform=? AND state='imported'",
+                    (batch_id, self.batches.platform.key),
                 )
                 conn.execute(
                     "UPDATE import_undo_runs SET completed=1 WHERE batch_id=?", (batch_id,)
@@ -235,14 +236,15 @@ def write_batch_report(
             feedback = {
                 row["work_id"]: row
                 for row in conn.execute(
-                    "SELECT * FROM import_source_feedback WHERE batch_id=?", (batch_id,)
+                    "SELECT * FROM import_source_feedback WHERE batch_id=? AND platform=?",
+                    (batch_id, batches.platform.key),
                 )
             }
             removed: dict[str, list[str]] = {}
             for item in conn.execute(
                 "SELECT work_id,text FROM import_source_removed WHERE batch_id=? "
-                "ORDER BY work_id,seq",
-                (batch_id,),
+                "AND platform=? ORDER BY work_id,seq",
+                (batch_id, batches.platform.key),
             ):
                 removed.setdefault(item["work_id"], []).append(item["text"])
         if any(row["state"] in {"pending", "writing"} for row in rows):
