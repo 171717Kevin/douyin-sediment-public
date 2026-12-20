@@ -1,10 +1,14 @@
 """小红书独立状态库。"""
 
 import os
+import sqlite3
+from enum import StrEnum
 from pathlib import Path
 
+from .adapters.xiaohongshu_favorites import CollectPage, XhsNote, to_checklist_item
 from .database import Database
 from .sediment_state import UpgradeError, _reject_links, _state_files
+from .xhs_checklist import UpdateKind, XhsChecklistUpdate
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS xhs_meta (
@@ -82,3 +86,159 @@ def open_xhs_state(state_root: Path) -> Database:
                 raise UpgradeError("小红书状态库版本不兼容。")
         conn.executescript(_SCHEMA)
     return db
+
+
+class StopReason(StrEnum):
+    END = "end"
+    INCREMENTAL = "incremental"
+    LIMIT = "limit"
+    PAGE_CAP = "page_cap"
+    STALLED = "stalled"
+    CURSOR_LOOP = "cursor_loop"
+    GAP = "gap"
+    TIMEOUT = "timeout"
+    ACCOUNT_CHANGED = "account_changed"
+
+
+_UPDATE_KIND = {
+    StopReason.END: UpdateKind.COMPLETE,
+    StopReason.INCREMENTAL: UpdateKind.COMPLETE,
+    StopReason.LIMIT: UpdateKind.LIMIT,
+    StopReason.PAGE_CAP: UpdateKind.LIMIT,
+    StopReason.STALLED: UpdateKind.STALLED,
+    StopReason.CURSOR_LOOP: UpdateKind.STALLED,
+    StopReason.GAP: UpdateKind.STALLED,
+    StopReason.TIMEOUT: UpdateKind.TIMEOUT,
+    StopReason.ACCOUNT_CHANGED: UpdateKind.EXPIRED,
+}
+
+
+class XhsRun:
+    def __init__(
+        self, known: frozenset[str], last_complete: bool, limit: int, max_seconds: int = 1800
+    ):
+        self._known = known
+        self._last_complete = last_complete
+        self._limit = limit
+        self._max_seconds = max_seconds
+        self._page_cap = (len(known) + limit) // 10 + 5
+        self._requested: set[str] = set()
+        self._expected = ""
+        self._idle = 0
+        self._new_count = 0
+        self._notes: dict[str, XhsNote] = {}
+        self.stop: StopReason | None = None
+
+    @property
+    def notes(self) -> list[XhsNote]:
+        return list(self._notes.values())
+
+    def add_page(self, page: CollectPage) -> None:
+        if self.stop is not None or page.requested_cursor in self._requested:
+            return
+        if page.requested_cursor != self._expected:
+            self.stop = StopReason.GAP
+            return
+
+        self._requested.add(page.requested_cursor)
+        self._idle = 0
+        self._expected = page.next_cursor
+        for note in page.notes:
+            previous = self._notes.get(note.note_id)
+            if previous is None:
+                self._new_count += note.note_id not in self._known
+            if previous is None or note.xsec_token:
+                self._notes[note.note_id] = note
+
+        if not page.has_more:
+            self.stop = StopReason.END
+        elif page.next_cursor in self._requested:
+            self.stop = StopReason.CURSOR_LOOP
+        elif self._new_count >= self._limit:
+            self.stop = StopReason.LIMIT
+        elif (
+            self._last_complete
+            and page.notes
+            and all(note.note_id in self._known for note in page.notes)
+        ):
+            self.stop = StopReason.INCREMENTAL
+        elif len(self._requested) >= self._page_cap:
+            self.stop = StopReason.PAGE_CAP
+
+    def scrolled_without_progress(self) -> None:
+        if self.stop is None:
+            self._idle += 1
+            if self._idle >= 3:
+                self.stop = StopReason.STALLED
+
+    def account_changed(self) -> None:
+        if self.stop is None:
+            self.stop = StopReason.ACCOUNT_CHANGED
+
+    def check_time(self, elapsed_seconds: float) -> None:
+        if self.stop is None and elapsed_seconds >= self._max_seconds:
+            self.stop = StopReason.TIMEOUT
+
+    def outcome(self) -> str:
+        if self.stop is StopReason.END:
+            return "complete"
+        if self.stop is StopReason.INCREMENTAL:
+            return "incremental"
+        return "partial"
+
+
+def run_start(db: Database) -> tuple[frozenset[str], bool]:
+    with db.connect() as conn:
+        conn.execute("BEGIN")
+        known = frozenset(row[0] for row in conn.execute("SELECT note_id FROM xhs_notes"))
+        last = conn.execute("SELECT outcome FROM xhs_runs ORDER BY id DESC LIMIT 1").fetchone()
+    return known, last is not None and last[0] == "complete"
+
+
+def _bound_account(conn: sqlite3.Connection) -> str | None:
+    row = conn.execute("SELECT account_key FROM xhs_binding").fetchone()
+    return row[0] if row is not None else None
+
+
+def binding_matches(db: Database, account_key: str) -> bool:
+    with db.connect() as conn:
+        bound = _bound_account(conn)
+    return bound is None or bound == account_key
+
+
+def save_run(
+    db: Database, account_key: str, run: XhsRun, started_at: str, finished_at: str
+) -> XhsChecklistUpdate:
+    if run.stop is None:
+        raise ValueError("清点尚未结束。")
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        bound = _bound_account(conn)
+        if bound is not None and bound != account_key:
+            return XhsChecklistUpdate(UpdateKind.MISMATCH, [], 0)
+        if bound is None:
+            conn.execute(
+                "INSERT INTO xhs_binding (id, account_key, bound_at) VALUES (1, ?, ?)",
+                (account_key, finished_at),
+            )
+
+        notes = run.notes
+        conn.executemany(
+            """INSERT INTO xhs_notes (note_id, title, author, is_video, media_label, first_seen)
+               VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(note_id) DO NOTHING""",
+            ((n.note_id, n.title, n.author, n.is_video, n.media_label, finished_at) for n in notes),
+        )
+        conn.executemany(
+            """INSERT INTO xhs_tokens (note_id, token, fetched_at) VALUES (?, ?, ?)
+               ON CONFLICT(note_id) DO UPDATE SET
+               token = excluded.token, fetched_at = excluded.fetched_at""",
+            ((n.note_id, n.xsec_token, finished_at) for n in notes if n.xsec_token),
+        )
+        conn.execute(
+            """INSERT INTO xhs_runs (started_at, finished_at, outcome, stop_reason, read_count)
+               VALUES (?, ?, ?, ?, ?)""",
+            (started_at, finished_at, run.outcome(), run.stop.value, len(notes)),
+        )
+        return XhsChecklistUpdate(
+            _UPDATE_KIND[run.stop], [to_checklist_item(note) for note in notes], len(notes)
+        )
