@@ -70,8 +70,23 @@ def parse_selection(text: str, *, platform: Platform = DOUYIN) -> list[str]:
     return [work_id for work_id, checked in _rows(text.splitlines(), platform).values() if checked]
 
 
+def _summary(
+    updated_at: datetime, total: int, added: int, checked: int, imported: int,
+    *, read_count: int | None = None,
+) -> str:
+    read = f" · 本次读到 {read_count} 条" if read_count is not None else ""
+    return (
+        f"> 更新于 {updated_at:%Y-%m-%d %H:%M} · 共 {total} 条{read}"
+        f" · 本次新增 {added} · 已勾选 {checked} · 已入库 {imported}"
+    )
+
+
 def _merge(
-    text: str, items: list[ChecklistItem], updated_at: datetime, platform: Platform
+    text: str, items: list[ChecklistItem], updated_at: datetime, platform: Platform,
+    *,
+    render_line: Callable[[ChecklistItem], str] | None = None,
+    render_header: Callable[[list[str], str, int], list[str]] | None = None,
+    read_count: int | None = None,
 ) -> str:
     lines = text.splitlines()
     rows = _rows(lines, platform)
@@ -82,7 +97,9 @@ def _merge(
             raise ChecklistConflict("收藏数据中有无效的作品 ID")
         if item.work_id not in existing:
             new.setdefault(item.work_id, replace(item, new=True))
-    if not rows and (not text or lines == [f"# {platform.title}", "", "暂无收藏"]):
+    if render_header is None and not rows and (
+        not text or lines == [f"# {platform.title}", "", "暂无收藏"]
+    ):
         return render_checklist(list(new.values()), updated_at, platform=platform)
 
     prefix = []
@@ -112,23 +129,33 @@ def _merge(
         )
         while insert_at and not section[insert_at - 1]:
             insert_at -= 1
-        section.insert(insert_at, render_checklist_line(item, platform=platform))
+        rendered = (
+            render_line(item) if render_line else render_checklist_line(item, platform=platform)
+        )
+        section.insert(insert_at, rendered)
 
     checked_count = sum(checked for _, checked in rows.values())
     checked_count += sum(item.checked for item in new.values())
     imported_count = sum(bool(_IMPORTED.match(_TASK.sub("", lines[i], count=1))) for i in rows)
     imported_count += sum(item.status == "imported" for item in new.values())
-    summary = (
-        f"> 更新于 {updated_at:%Y-%m-%d %H:%M} · 共 {len(rows) + len(new)} 条"
-        f" · 本次新增 {len(new)} · 已勾选 {checked_count}"
-        f" · 已入库 {imported_count}"
+    total = len(rows) + len(new)
+    summary = _summary(
+        updated_at, total, len(new), checked_count, imported_count, read_count=read_count
     )
-    for index, line in enumerate(prefix):
-        if line.startswith("> 更新于 "):
-            prefix[index] = summary
-            break
+    if render_header:
+        prefix = render_header(prefix, summary, total)
+    else:
+        for index, line in enumerate(prefix):
+            if line.startswith("> 更新于 "):
+                prefix[index] = summary
+                break
     output = prefix
     for name, section in groups.items():
+        if (
+            read_count == 0 and not total and name.endswith(" 清点")
+            and not any(line.strip() for line in section)
+        ):
+            continue
         while output and not output[-1]:
             output.pop()
         count = sum(bool(_TASK.match(line)) for line in section)

@@ -57,13 +57,17 @@ def _note(title: str) -> str:
     return f"[[{title}]]"
 
 
-def render_checklist_line(item: ChecklistItem, *, platform: Platform = DOUYIN) -> str:
-    status = {
+def _status(item: ChecklistItem, detail: str) -> str:
+    return {
         "pending": "",
         "imported": "✅ 已入库 · ",
-        "unavailable": f"⚠️ 不可用（{_text(item.detail)}）· " if item.detail else "⚠️ 不可用 · ",
-        "failed": f"❌ {_text(item.detail)} · ",
+        "unavailable": f"⚠️ 不可用（{detail}）· " if item.detail else "⚠️ 不可用 · ",
+        "failed": f"❌ {detail} · ",
     }[item.status]
+
+
+def render_checklist_line(item: ChecklistItem, *, platform: Platform = DOUYIN) -> str:
+    status = _status(item, _text(item.detail))
     markers = ("🆕 " if item.new else "") + ("🖼 " if item.image_post else "")
     title = _text(item.title[:40])
     author = _text(item.author or "未知作者")
