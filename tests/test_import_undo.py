@@ -276,7 +276,8 @@ def test_batch_owned_attachment_moves_only_if_unchanged(tmp_path, changed):
     sibling.write_bytes(b"user")
     with batches.db.connect() as conn:
         conn.execute(
-            "INSERT INTO import_attachments VALUES (?,?,?,?)",
+            "INSERT INTO import_attachments (batch_id,platform,work_id,name,digest) "
+            "VALUES (?,'douyin',?,?,?)",
             (batch.id, IDS[0], cover.name, import_undo._digest(cover.read_bytes())),
         )
     undo = import_undo.ImportUndo(batches)

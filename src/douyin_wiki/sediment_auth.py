@@ -17,7 +17,9 @@ from pathlib import Path
 from .adapters import egress
 from .adapters.image_note import PlaywrightImageNoteDownloader
 from .config import load_config
+from .database import Database
 from .sediment_guard import allowed_target, check_working_paths, protected_vaults
+from .sediment_state import UpgradeError, initialize_state
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -40,6 +42,15 @@ def main(argv: list[str] | None = None) -> int:
         protected_vaults(),
         allowed_target(),
     )
+    if state.resolve().is_relative_to(config.vault_path.resolve()):
+        raise ValueError("运行状态必须位于 Vault 外")
+    try:
+        notice = initialize_state(Database(state / "state.sqlite3"), terminal=True)
+    except UpgradeError as exc:
+        print(str(exc))
+        return 1
+    if notice:
+        print(notice)
     egress.ledger.use(state / "egress-hosts.json")
     browser = PlaywrightImageNoteDownloader(config.media, config.browser_profile_dir)
     try:

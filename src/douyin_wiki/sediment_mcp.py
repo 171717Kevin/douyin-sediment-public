@@ -31,6 +31,8 @@ from .sediment_guard import (
     is_allowed_target,
     protected_vaults,
 )
+from .sediment_mcp_upgrade import upgrade_tool
+from .sediment_state import UpgradeError
 from .service import DouyinWikiService
 from .source_writer import render_source, save_source
 
@@ -91,18 +93,26 @@ class Runtime:
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         root.chmod(0o700)
         self.root = root
-        egress_ledger.use(root / "egress-hosts.json")
         database = root / "state.sqlite3"
-        database.touch(mode=0o600, exist_ok=True)
-        # SQLite gives its -wal and -shm files the main file's mode, so this covers all three.
-        for path in root.glob("state.sqlite3*"):
-            path.chmod(0o600)
-        # Lock files are opened later in append mode, which would otherwise create them as 644.
-        for name in ("state.inbox.lock", "state.import.lock"):
-            lock = root / name
-            lock.touch(mode=0o600, exist_ok=True)
-            lock.chmod(0o600)
-        self.batches = ImportBatches(Database(database), vault)
+        self.upgrade_error = None
+        lock = root / "state.inbox.lock"
+        try:
+            if lock.is_symlink():
+                raise UpgradeError(
+                    "升级失败，已恢复到升级前的数据，Vault 没有改动。原因：无法打开或初始化状态库。"
+                )
+            self.batches = ImportBatches(Database(database), vault)
+            flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW
+            with os.fdopen(os.open(lock, flags, 0o600), "a") as handle:
+                os.fchmod(handle.fileno(), 0o600)
+        except UpgradeError as exc:
+            self.upgrade_error = str(exc)
+            return
+        except OSError:
+            self.upgrade_error = "无法打开或初始化状态库。"
+            return
+        egress_ledger.use(root / "egress-hosts.json")
+        self.upgrade_notice = self.batches.upgrade_notice
         self.undo = ImportUndo(self.batches)
         self._gate = asyncio.Lock()
         self._next_fetch = 0.0
@@ -181,7 +191,10 @@ def _runtime() -> Runtime:
     return Runtime(config.vault_path, Path(root), protected, allowed_target())
 
 
-@mcp.tool()
+_tool = upgrade_tool(mcp, lambda: _runtime())
+
+
+@_tool
 async def refresh_favorites() -> dict:
     runtime = _runtime()
     async with runtime._gate:
@@ -205,7 +218,7 @@ async def refresh_favorites() -> dict:
         return {"count": len(inventory.works), "checklist": str(batches.checklist)}
 
 
-@mcp.tool()
+@_tool
 def start_selected_batch() -> dict:
     runtime = _runtime()
     batch = runtime.batches.start_selected_batch()
@@ -214,12 +227,12 @@ def start_selected_batch() -> dict:
     return asdict(batch) if batch else {"pending": []}
 
 
-@mcp.tool()
+@_tool
 def get_import_batch(batch_id: str) -> dict:
     return asdict(_runtime().batches.get_import_batch(batch_id))
 
 
-@mcp.tool()
+@_tool
 async def get_import_context(batch_id: str) -> dict:
     runtime = _runtime()
     async with runtime._gate:
@@ -305,7 +318,7 @@ def _current_remark(runtime: Runtime, batch_id: str, work_id: str) -> str:
     return row_remark(row)
 
 
-@mcp.tool()
+@_tool
 async def resume_import_batch(batch_id: str) -> dict:
     runtime = _runtime()
     async with runtime._gate:
@@ -314,7 +327,7 @@ async def resume_import_batch(batch_id: str) -> dict:
         return _finish_status(runtime, batch_id)
 
 
-@mcp.tool()
+@_tool
 def submit_import_source(
     batch_id: str,
     work_id: str,
@@ -429,7 +442,7 @@ def _finish_status(runtime: Runtime, batch_id: str) -> dict:
     return result
 
 
-@mcp.tool()
+@_tool
 def prepare_batch_undo(batch_id: str) -> dict:
     preview = _runtime().undo.prepare_batch_undo(batch_id)
     result = {
@@ -453,7 +466,7 @@ def _undone_before(batch_id: str) -> bool:
     return bool(row and row[0])
 
 
-@mcp.tool()
+@_tool
 def undo_batch(batch_id: str, confirmation: str) -> dict:
     outcome = _runtime().undo.undo_batch_result(batch_id, confirmation)
     result = {
