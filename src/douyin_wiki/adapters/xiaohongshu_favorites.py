@@ -23,6 +23,8 @@ class PageSnapshot:
     login_button_visible: bool
     active_tab: str | None
     active_subtab: str | None
+    verification_visible: bool = False
+    login_modal_visible: bool = False
 
 
 @dataclass(frozen=True)
@@ -151,6 +153,10 @@ def _note(raw: object) -> XhsNote | None:
     )
 
 
+def is_collect_path(path: str) -> bool:
+    return path.endswith(_COLLECT)
+
+
 def read_collect_page(
     resp: ObservedResponse, *, user_id: str, api_hosts: frozenset[str], navigation: int
 ) -> CollectPage | Rejection:
@@ -168,7 +174,7 @@ def read_collect_page(
         return Rejection.HOST
     if url.hostname not in api_hosts:
         return Rejection.HOST
-    if not url.path.endswith(_COLLECT):
+    if not is_collect_path(url.path):
         return Rejection.PATH
     query = parse_qs(url.query, keep_blank_values=True)
     users = query.get("user_id", [])

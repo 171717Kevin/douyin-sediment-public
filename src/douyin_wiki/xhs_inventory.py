@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
@@ -45,7 +46,8 @@ CREATE TABLE IF NOT EXISTS xhs_runs (
 CREATE TABLE IF NOT EXISTS xhs_pause (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     reason TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    account_key TEXT
 );
 """
 
@@ -94,9 +96,14 @@ class StopReason(StrEnum):
     LIMIT = "limit"
     PAGE_CAP = "page_cap"
     STALLED = "stalled"
+    BROWSER_ERROR = "browser_error"
     CURSOR_LOOP = "cursor_loop"
     GAP = "gap"
     TIMEOUT = "timeout"
+    VERIFICATION = "verification"
+    RATE_LIMIT = "rate_limit"
+    EXPIRED = "expired"
+    PERMISSION = "permission"
     ACCOUNT_CHANGED = "account_changed"
 
 
@@ -106,11 +113,48 @@ _UPDATE_KIND = {
     StopReason.LIMIT: UpdateKind.LIMIT,
     StopReason.PAGE_CAP: UpdateKind.LIMIT,
     StopReason.STALLED: UpdateKind.STALLED,
+    StopReason.BROWSER_ERROR: UpdateKind.BROWSER_ERROR,
     StopReason.CURSOR_LOOP: UpdateKind.STALLED,
     StopReason.GAP: UpdateKind.STALLED,
     StopReason.TIMEOUT: UpdateKind.TIMEOUT,
-    StopReason.ACCOUNT_CHANGED: UpdateKind.EXPIRED,
+    StopReason.ACCOUNT_CHANGED: UpdateKind.ACCOUNT_SWITCHED,
+    StopReason.VERIFICATION: UpdateKind.VERIFICATION,
+    StopReason.RATE_LIMIT: UpdateKind.RATE_LIMIT,
+    StopReason.EXPIRED: UpdateKind.EXPIRED,
+    StopReason.PERMISSION: UpdateKind.VERIFICATION,
 }
+
+
+_PAUSES = {
+    StopReason.VERIFICATION, StopReason.RATE_LIMIT, StopReason.EXPIRED,
+    StopReason.PERMISSION, StopReason.ACCOUNT_CHANGED,
+}
+
+
+@dataclass(frozen=True)
+class XhsPause:
+    reason: StopReason
+    created_at: str
+    account_key: str | None
+
+
+def read_pause(db: Database) -> XhsPause | None:
+    with db.connect() as conn:
+        row = conn.execute("SELECT reason, created_at, account_key FROM xhs_pause").fetchone()
+    return XhsPause(StopReason(row[0]), row[1], row[2]) if row else None
+
+
+def write_pause(conn: sqlite3.Connection, pause: XhsPause) -> None:
+    conn.execute(
+        """INSERT INTO xhs_pause (id, reason, created_at, account_key) VALUES (1, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET reason=excluded.reason,
+           created_at=excluded.created_at, account_key=excluded.account_key""",
+        (pause.reason.value, pause.created_at, pause.account_key),
+    )
+
+
+def clear_pause(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM xhs_pause")
 
 
 class XhsRun:
@@ -171,9 +215,26 @@ class XhsRun:
             if self._idle >= 3:
                 self.stop = StopReason.STALLED
 
+    @property
+    def paused(self) -> bool:
+        return self.stop in _PAUSES
+
+    @property
+    def page_count(self) -> int:
+        return len(self._requested)
+
+    @property
+    def new_count(self) -> int:
+        return self._new_count
+
+    def pause(self, reason: StopReason) -> None:
+        if reason not in _PAUSES:
+            raise ValueError("无效的暂停原因。")
+        if not self.paused:
+            self.stop = reason
+
     def account_changed(self) -> None:
-        if self.stop is None:
-            self.stop = StopReason.ACCOUNT_CHANGED
+        self.pause(StopReason.ACCOUNT_CHANGED)
 
     def check_time(self, elapsed_seconds: float) -> None:
         if self.stop is None and elapsed_seconds >= self._max_seconds:
@@ -207,16 +268,19 @@ def binding_matches(db: Database, account_key: str) -> bool:
 
 
 def save_run(
-    db: Database, account_key: str, run: XhsRun, started_at: str, finished_at: str
+    db: Database, account_key: str | None, run: XhsRun, started_at: str, finished_at: str,
+    *, confirmed: bool = True,
 ) -> XhsChecklistUpdate:
     if run.stop is None:
         raise ValueError("清点尚未结束。")
+    if (account_key is None or not confirmed) and (not run.paused or run.notes):
+        raise ValueError("清点尚未确认。")
     with db.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         bound = _bound_account(conn)
-        if bound is not None and bound != account_key:
+        if confirmed and bound is not None and bound != account_key:
             return XhsChecklistUpdate(UpdateKind.MISMATCH, [], 0)
-        if bound is None:
+        if confirmed and account_key is not None and bound is None:
             conn.execute(
                 "INSERT INTO xhs_binding (id, account_key, bound_at) VALUES (1, ?, ?)",
                 (account_key, finished_at),
@@ -239,6 +303,8 @@ def save_run(
                VALUES (?, ?, ?, ?, ?)""",
             (started_at, finished_at, run.outcome(), run.stop.value, len(notes)),
         )
+        if run.paused:
+            write_pause(conn, XhsPause(run.stop, finished_at, account_key))
         return XhsChecklistUpdate(
             _UPDATE_KIND[run.stop], [to_checklist_item(note) for note in notes], len(notes)
         )

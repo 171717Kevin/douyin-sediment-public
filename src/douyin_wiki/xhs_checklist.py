@@ -22,6 +22,8 @@ class UpdateKind(Enum):
     EXPIRED = auto()
     FAILED = auto()
     MISMATCH = auto()
+    ACCOUNT_SWITCHED = auto()
+    BROWSER_ERROR = auto()
 
 
 class FailureReason(Enum):
@@ -51,6 +53,7 @@ _REASONS = {
 _ALERTS = {
     UpdateKind.LIMIT: _WARNING + "本次读到上限后停下，后面的还没读。" + _RESUME,
     UpdateKind.STALLED: _WARNING + "页面连续几次没有加载出新内容，先停下了。" + _RESUME,
+    UpdateKind.BROWSER_ERROR: _WARNING + "专用浏览器中途出错，先停下了。" + _RESUME,
     UpdateKind.TIMEOUT: _WARNING + "本次清点时间到了，先停下了。" + _RESUME,
     UpdateKind.VERIFICATION: "> [!danger] ⏸ 已暂停：小红书要求安全验证" + _PAUSE,
     UpdateKind.RATE_LIMIT: "> [!danger] ⏸ 已暂停：小红书限制了访问频率" + _PAUSE,
@@ -58,6 +61,11 @@ _ALERTS = {
         "> [!danger] ⏸ 已暂停：小红书登录已失效\n"
         "> 已读到的 {n} 条已保存。可能是同一账号在别的网页登录了。"
         "请重新扫码登录，然后对 Codex 说「继续刷新小红书清单」。"
+    ),
+    UpdateKind.ACCOUNT_SWITCHED: (
+        "> [!danger] ⏸ 已暂停：清点中途换了小红书账号\n"
+        "> 换号前读到的 {n} 条已保存，换号之后的内容没有写入。"
+        "请换回原来的账号登录，然后对 Codex 说「继续刷新小红书清单」。v0.4.0 不支持换绑。"
     ),
     UpdateKind.FAILED: (
         "> [!danger] ❌ 这次没有读成：{reason}\n"
@@ -108,7 +116,9 @@ _ALERT_PATTERNS = [
 ]
 
 
-def _split_header(lines: list[str]) -> tuple[str, list[str], list[str]]:
+def _split_header(
+    lines: list[str], *, preserve_spacing: bool = False
+) -> tuple[str, list[str], list[str]]:
     """Keep original line endings when only the alert is being updated."""
     index = 0
     title = _TITLE
@@ -117,6 +127,8 @@ def _split_header(lines: list[str]) -> tuple[str, list[str], list[str]]:
     if index < len(lines) and lines[index].startswith("# "):
         title = lines[index]
         index += 1
+    if preserve_spacing:
+        title = "".join(lines[:index])
     kept = []
     while index < len(lines) and not lines[index].startswith("## "):
         for patterns in _ALERT_PATTERNS:
@@ -132,13 +144,15 @@ def _split_header(lines: list[str]) -> tuple[str, list[str], list[str]]:
     return title, kept, lines[index:]
 
 
-def _replace_alert(text: str, alert: str) -> str:
-    title, kept, body = _split_header(text.splitlines(keepends=True))
+def _replace_alert(text: str, alert: str, *, preserve_spacing: bool = False) -> str:
+    title, kept, body = _split_header(
+        text.splitlines(keepends=True), preserve_spacing=preserve_spacing
+    )
     newline = "\r\n" if title.endswith("\r\n") else "\n"
-    if not title.endswith("\n"):
+    if title and not title.endswith("\n"):
         title += newline
     rest = "".join(kept + body)
-    if rest and not rest.startswith(("\r", "\n")):
+    if not preserve_spacing and rest and not rest.startswith(("\r", "\n")):
         rest = newline + rest
     return title + alert.replace("\n", newline) + newline + rest
 
@@ -187,8 +201,19 @@ def _refresh(text: str, update: XhsChecklistUpdate, updated_at: datetime) -> str
 
 
 def write_xhs_checklist(
-    path: Path, update: XhsChecklistUpdate, updated_at: datetime, *, lock_path: Path
+    path: Path, update: XhsChecklistUpdate, updated_at: datetime, *, lock_path: Path,
+    alert_only: bool = False,
 ) -> None:
     if update.kind is UpdateKind.LOGGED_OUT:
+        return
+    if alert_only:
+        # No list yet: return before touching the list lock, whose folder may not exist.
+        if not path.exists():
+            return
+        alert = _ALERTS[update.kind].format(n=update.read_count)
+        update_checklist(
+            path, lambda text: _replace_alert(text, alert, preserve_spacing=True),
+            lock_path=lock_path, existing_only=True,
+        )
         return
     update_checklist(path, lambda text: _refresh(text, update, updated_at), lock_path=lock_path)

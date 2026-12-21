@@ -186,7 +186,7 @@ def test_account_change_freezes_run(db):
     assert run.stop is StopReason.ACCOUNT_CHANGED
     assert run.outcome() == "partial"
     update = save_run(db, KEY, run, "start", "finish")
-    assert update.kind is UpdateKind.EXPIRED
+    assert update.kind is UpdateKind.ACCOUNT_SWITCHED
     assert update.read_count == 1
     assert run_start(db) == (frozenset({f"{1:024x}"}), False)
     assert rows(db, "xhs_tokens") == []
