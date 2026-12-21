@@ -263,8 +263,11 @@ async def test_mcp(legacy, monkeypatch, capsys):
     app = sediment_mcp.Runtime(vault, db.path.parent)
     monkeypatch.setattr(sediment_mcp, "_runtime", lambda: app)
     backup = check_upgrade(db, before)
-    assert (await sediment_mcp.get_import_context(batch))["upgrade_notice"] == SUCCESS + str(backup)
-    assert "upgrade_notice" not in sediment_mcp.get_import_batch(batch)
+    first = await sediment_mcp.get_import_context(batch)
+    assert first["upgrade_notice"] == SUCCESS + str(backup)
+    assert first["upgrade_next_step"] == "先把 upgrade_notice 原样转告用户，再转告其他内容。"
+    later = sediment_mcp.get_import_batch(batch)
+    assert "upgrade_notice" not in later and "upgrade_next_step" not in later
     assert not notice.exists()
     assert not capsys.readouterr().out
 

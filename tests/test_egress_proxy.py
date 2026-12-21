@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+from douyin_wiki.adapters.egress import DOUYIN_EGRESS
 from douyin_wiki.adapters.egress_proxy import browser_network, connect_host
 
 
@@ -16,12 +17,12 @@ from douyin_wiki.adapters.egress_proxy import browser_network, connect_host
     ],
 )
 def test_connect_allows_only_approved_https_hosts(line, expected):
-    assert connect_host(line) == expected
+    assert connect_host(line, DOUYIN_EGRESS) == expected
 
 
 @pytest.mark.asyncio
 async def test_proxy_refuses_unapproved_host_without_opening_upstream(monkeypatch):
-    async with browser_network() as endpoint:
+    async with browser_network(DOUYIN_EGRESS) as endpoint:
         port = int(endpoint.rsplit(":", 1)[1])
         dial = asyncio.open_connection
 
@@ -57,9 +58,9 @@ APPROVED_PAGE_HOSTS = [
 
 @pytest.mark.parametrize("host", APPROVED_PAGE_HOSTS)
 def test_proxy_allows_each_approved_page_host_exactly(host):
-    assert connect_host(f"CONNECT {host}:443 HTTP/1.1".encode()) == host
-    assert connect_host(f"CONNECT {host.upper()}:443 HTTP/1.1".encode()) == host
-    assert connect_host(f"CONNECT {host}:80 HTTP/1.1".encode()) is None
+    assert connect_host(f"CONNECT {host}:443 HTTP/1.1".encode(), DOUYIN_EGRESS) == host
+    assert connect_host(f"CONNECT {host.upper()}:443 HTTP/1.1".encode(), DOUYIN_EGRESS) == host
+    assert connect_host(f"CONNECT {host}:80 HTTP/1.1".encode(), DOUYIN_EGRESS) is None
 
 
 @pytest.mark.parametrize(
@@ -79,11 +80,11 @@ def test_proxy_allows_each_approved_page_host_exactly(host):
     ],
 )
 def test_proxy_refuses_unapproved_page_hosts(host):
-    assert connect_host(f"CONNECT {host}:443 HTTP/1.1".encode()) is None
+    assert connect_host(f"CONNECT {host}:443 HTTP/1.1".encode(), DOUYIN_EGRESS) is None
 
 
 @pytest.mark.parametrize("host", APPROVED_PAGE_HOSTS)
 def test_page_hosts_are_not_valid_for_media_or_image_downloads(host):
     from douyin_wiki.adapters.egress import permitted_url
 
-    assert permitted_url(f"https://{host}/x.mp4") is False
+    assert permitted_url(f"https://{host}/x.mp4", DOUYIN_EGRESS) is False

@@ -303,7 +303,7 @@ def _fake_browser(monkeypatch, page, request=None):
         yield type("FakePlaywright", (), {"chromium": FakeChromium()})()
 
     @asynccontextmanager
-    async def fake_network():
+    async def fake_network(policy):
         yield "http://127.0.0.1:9"
 
     monkeypatch.setattr(playwright_api, "async_playwright", fake_playwright)

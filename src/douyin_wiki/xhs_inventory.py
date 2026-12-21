@@ -308,3 +308,8 @@ def save_run(
         return XhsChecklistUpdate(
             _UPDATE_KIND[run.stop], [to_checklist_item(note) for note in notes], len(notes)
         )
+
+
+def clear_tokens(db: Database) -> None:
+    with db.connect() as conn:
+        conn.execute("DELETE FROM xhs_tokens")

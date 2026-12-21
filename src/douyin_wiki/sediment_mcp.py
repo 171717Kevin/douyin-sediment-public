@@ -13,6 +13,7 @@ from functools import cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from . import xhs_mcp
 from .adapters.egress import ledger as egress_ledger
 from .config import load_config
 from .database import Database
@@ -192,6 +193,9 @@ def _runtime() -> Runtime:
 
 
 _tool = upgrade_tool(mcp, lambda: _runtime())
+_xhs_tool = upgrade_tool(mcp, lambda: _runtime(), on_error=xhs_mcp.internal_error)
+refresh_xiaohongshu_favorites = _xhs_tool(xhs_mcp.refresh_xiaohongshu_favorites)
+continue_xiaohongshu_refresh = _xhs_tool(xhs_mcp.continue_xiaohongshu_refresh)
 
 
 @_tool
@@ -221,10 +225,13 @@ async def refresh_favorites() -> dict:
 @_tool
 def start_selected_batch() -> dict:
     runtime = _runtime()
+    checked = xhs_mcp.checked_count(runtime.batches.vault)
     batch = runtime.batches.start_selected_batch()
     if batch and not batch.pending:
-        return _finish_status(runtime, batch.id)
-    return asdict(batch) if batch else {"pending": []}
+        result = _finish_status(runtime, batch.id)
+    else:
+        result = asdict(batch) if batch else {"pending": []}
+    return xhs_mcp.with_checked_count(result, checked)
 
 
 @_tool

@@ -321,7 +321,10 @@ class ImportBatches:
                     if active.pending:
                         return active
                 self.verify_path(self.checklist)
-                text = self.checklist.read_text()
+                try:
+                    text = self.checklist.read_text()
+                except FileNotFoundError:
+                    return None
                 rows = checklist_rows(text, platform=self.platform)
                 selected = parse_selection(text, platform=self.platform)
                 existing = self._existing_sources()

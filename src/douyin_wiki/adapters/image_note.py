@@ -29,7 +29,7 @@ from ..errors import (
     VideoUnavailableError,
 )
 from ..models import AuthCheckResult, SourceKind, VideoMetadata
-from .egress import install_browser_guard
+from .egress import DOUYIN_EGRESS, install_browser_guard
 from .egress_proxy import browser_network, proxy_options
 from .image_download import ImageDownloadRejected, download_image_playwright
 
@@ -486,11 +486,11 @@ class PlaywrightImageNoteDownloader:
             )
 
         try:
-            async with async_playwright() as playwright, browser_network() as endpoint:
+            async with async_playwright() as playwright, browser_network(DOUYIN_EGRESS) as endpoint:
                 context = await playwright.chromium.launch_persistent_context(
                     **self._launch_options(headless=True), **proxy_options(endpoint)
                 )
-                await install_browser_guard(context)
+                await install_browser_guard(context, DOUYIN_EGRESS)
                 page = context.pages[0] if context.pages else await context.new_page()
                 response = await page.goto(
                     "https://www.douyin.com/",
@@ -551,11 +551,11 @@ class PlaywrightImageNoteDownloader:
 
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         try:
-            async with async_playwright() as playwright, browser_network() as endpoint:
+            async with async_playwright() as playwright, browser_network(DOUYIN_EGRESS) as endpoint:
                 context = await playwright.chromium.launch_persistent_context(
                     **self._launch_options(headless=False), **proxy_options(endpoint)
                 )
-                await install_browser_guard(context)
+                await install_browser_guard(context, DOUYIN_EGRESS)
                 page = context.pages[0] if context.pages else await context.new_page()
                 await page.goto("https://www.douyin.com/", wait_until="domcontentloaded")
                 deadline = asyncio.get_running_loop().time() + timeout_seconds
@@ -589,11 +589,14 @@ class PlaywrightImageNoteDownloader:
         async with self._locked_profile():
             self.profile_dir.mkdir(parents=True, exist_ok=True)
             try:
-                async with async_playwright() as playwright, browser_network() as endpoint:
+                async with (
+                    async_playwright() as playwright,
+                    browser_network(DOUYIN_EGRESS) as endpoint,
+                ):
                     context = await playwright.chromium.launch_persistent_context(
                         **self._launch_options(headless=True), **proxy_options(endpoint)
                     )
-                    await install_browser_guard(context)
+                    await install_browser_guard(context, DOUYIN_EGRESS)
                     try:
                         page = context.pages[0] if context.pages else await context.new_page()
                         detected: SourceKind | None = None
@@ -662,12 +665,12 @@ class PlaywrightImageNoteDownloader:
         try:
             async with AsyncExitStack() as browser:
                 playwright = await browser.enter_async_context(async_playwright())
-                endpoint = await browser.enter_async_context(browser_network())
+                endpoint = await browser.enter_async_context(browser_network(DOUYIN_EGRESS))
                 context = await playwright.chromium.launch_persistent_context(
                     **self._launch_options(headless=True), **proxy_options(endpoint)
                 )
                 browser.push_async_callback(context.close)
-                await install_browser_guard(context)
+                await install_browser_guard(context, DOUYIN_EGRESS)
                 page = context.pages[0] if context.pages else await context.new_page()
 
                 async def read_payload(response: Any) -> None:

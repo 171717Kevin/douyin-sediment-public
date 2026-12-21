@@ -1,4 +1,4 @@
-"""Restrict network requests to the reviewed Douyin host families."""
+"""Restrict network requests to the reviewed host families for each platform."""
 
 import fcntl
 import json
@@ -8,6 +8,7 @@ import re
 import tempfile
 import threading
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -144,7 +145,28 @@ class HostLedger:
 ledger = HostLedger()
 
 
-def permitted_url(url: str) -> bool:
+@dataclass(frozen=True)
+class EgressPolicy:
+    key: str
+    browser_hosts: tuple[str, ...]
+    page_hosts: frozenset[str]
+    media_hosts: tuple[str, ...]
+    api_hosts: frozenset[str]
+    _ledger: HostLedger | None
+
+    @property
+    def ledger(self) -> HostLedger:
+        # 抖音沿用可替换的模块记账本。
+        return ledger if self._ledger is None else self._ledger
+
+
+DOUYIN_EGRESS = EgressPolicy("douyin", HOSTS, PAGE_HOSTS, HOSTS, frozenset(), None)
+XIAOHONGSHU_EGRESS = EgressPolicy(
+    "xiaohongshu", (), frozenset(), (), frozenset(), HostLedger()
+)
+
+
+def _matches_url(url: str, roots: tuple[str, ...]) -> bool:
     if any(ord(char) <= 32 or char == "\\" for char in url):
         return False
     try:
@@ -160,10 +182,18 @@ def permitted_url(url: str) -> bool:
             return False
     except ValueError:
         return False
-    return any(host == root or host.endswith("." + root) for root in HOSTS)
+    return any(host == root or host.endswith("." + root) for root in roots)
 
 
-async def install_browser_guard(context) -> None:
+def permitted_url(url: str, policy: EgressPolicy) -> bool:
+    allowed = _matches_url(url, policy.media_hosts)
+    # 抖音的作品地址预检沿用原行为，仅在实际下载时记账。
+    if policy.key != "douyin":
+        policy.ledger.record(url, allowed, "media")
+    return allowed
+
+
+async def install_browser_guard(context, policy: EgressPolicy) -> None:
     """Close page WebSockets; leave HTTP(S) requests to Chromium itself.
 
     Domain limits for the browser are enforced by the loopback CONNECT proxy
@@ -175,20 +205,24 @@ async def install_browser_guard(context) -> None:
     """
 
     async def close_websocket(route):
-        await route.close()
+        try:
+            if policy.key != "douyin":
+                policy.ledger.record(route.url, False)
+        finally:
+            await route.close()
 
     await context.route_web_socket("**/*", close_websocket)
 
 
 @asynccontextmanager
-async def media_response(url: str, *, headers: dict[str, str]):
+async def media_response(url: str, policy: EgressPolicy, *, headers: dict[str, str]):
     """Stream validated direct media, validating every redirect before sending it."""
     async with httpx.AsyncClient(trust_env=False, timeout=30) as client:
         for _ in range(6):
-            if not permitted_url(url):
-                ledger.record(url, False, "media")
+            allowed = _matches_url(url, policy.media_hosts)
+            policy.ledger.record(url, allowed, "media")
+            if not allowed:
                 raise ExternalToolError("拒绝访问未审核的媒体域名")
-            ledger.record(url, True, "media")
             async with client.stream(
                 "GET", url, headers=headers, follow_redirects=False
             ) as response:

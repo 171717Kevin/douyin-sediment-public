@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from .adapters.egress import DOUYIN_EGRESS, XIAOHONGSHU_EGRESS, EgressPolicy
+
 
 @dataclass(frozen=True)
 class Platform:
@@ -11,10 +13,14 @@ class Platform:
     marker: str
     id_pattern: str
     hint: str
+    egress: EgressPolicy
+    profile_env: str
 
 
 DOUYIN = Platform(
     key="douyin",
+    egress=DOUYIN_EGRESS,
+    profile_env="DOUYIN_WIKI_BROWSER_PROFILE",
     checklist="00 收件箱/抖音待选清单.md",
     title="抖音待选清单",
     marker="dy",
@@ -23,6 +29,8 @@ DOUYIN = Platform(
 )
 XIAOHONGSHU = Platform(
     key="xiaohongshu",
+    egress=XIAOHONGSHU_EGRESS,
+    profile_env="DOUYIN_SEDIMENT_XHS_PROFILE",
     checklist="00 收件箱/小红书待选清单.md",
     title="小红书待选清单",
     marker="xhs",

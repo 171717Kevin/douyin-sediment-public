@@ -77,6 +77,8 @@ class RefreshResult:
     complete: bool = False
     pause_reason: StopReason | None = None
     can_continue: bool = False
+    stop: StopReason | None = None
+    already_paused: bool = False
 
 
 class OperationBusy(Exception):
@@ -194,7 +196,9 @@ def _refresh(
     db = open_xhs_state(state_root)
     previous = read_pause(db)
     if previous and not resume:
-        return RefreshResult(Status.PAUSED, pause_reason=previous.reason, can_continue=True)
+        return RefreshResult(
+            Status.PAUSED, pause_reason=previous.reason, can_continue=True, already_paused=True
+        )
 
     started = clock()
     run = XhsRun(*run_start(db), limit)
@@ -382,4 +386,5 @@ def _refresh(
         complete,
         run.stop if run.paused else None,
         not complete,
+        stop=run.stop if not complete and not run.paused else None,
     )
