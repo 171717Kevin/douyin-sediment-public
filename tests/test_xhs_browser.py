@@ -195,6 +195,31 @@ def test_response_order(setup):
         response.json.assert_not_called()
 
 
+def test_approved_page_host_does_not_expose_collect_body(setup):
+    host = "webapi.rednote.com"
+    assert host in browser.XIAOHONGSHU_EGRESS.page_hosts
+    assert host not in browser.XIAOHONGSHU_EGRESS.api_hosts
+    b = setup.open()
+    request = Mock(frame=setup.page.main_frame, method="GET", resource_type="xhr")
+    response = Mock(
+        request=request,
+        url=f"https://{host}{COLLECT}",
+        status=200,
+        json=AsyncMock(return_value={"success": True}),
+    )
+
+    async def emit():
+        setup.listeners["response"](response)
+
+    try:
+        b._call(emit())
+    finally:
+        b.close()
+    (event,) = b.drain()
+    assert event.status == 200 and event.body is None
+    response.json.assert_not_called()
+
+
 @pytest.mark.parametrize("logged", [True, False])
 def test_wait(logged):
     clock = [0.0]

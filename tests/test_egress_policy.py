@@ -47,7 +47,13 @@ def test_hosts():
     )
     xhs = XIAOHONGSHU.egress
     assert xhs is egress.XIAOHONGSHU_EGRESS
-    assert not any((xhs.browser_hosts, xhs.page_hosts, xhs.api_hosts, xhs.media_hosts))
+    assert xhs.page_hosts == {
+        "www.rednote.com",
+        "fe-platform-s10.rednotecdn.com",
+        "webapi.rednote.com",
+        "as.rednote.com",
+    }
+    assert not any((xhs.browser_hosts, xhs.api_hosts, xhs.media_hosts))
     assert xhs.ledger is not dy.ledger
 
 
@@ -55,7 +61,39 @@ def connect(host, policy):
     return connect_host(f"CONNECT {host}:443 HTTP/1.1".encode(), policy)
 
 
-@pytest.mark.parametrize("host", ["www.xiaohongshu.com", "www.douyin.com", "example.invalid"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "www.rednote.com",
+        "fe-platform-s10.rednotecdn.com",
+        "webapi.rednote.com",
+        "as.rednote.com",
+    ],
+)
+def test_xiaohongshu_browser_allows_only_exact_page_hosts(host):
+    policy = XIAOHONGSHU.egress
+    assert connect(host, policy) == host
+    assert connect(host, DOUYIN.egress) is None
+    assert not egress._matches_url(f"https://{host}/", policy.media_hosts)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "rednote.com",
+        "a.as.rednote.com",
+        "a.www.rednote.com",
+        "a.webapi.rednote.com",
+        "t2.rnote.com",
+        "rednotecdn.com",
+        "fe-s10.rednotecdn.com",
+        "a.fe-platform-s10.rednotecdn.com",
+        "www.rednote.com.example.invalid",
+        "www.xiaohongshu.com",
+        "www.douyin.com",
+        "example.invalid",
+    ],
+)
 async def test_denied(host, monkeypatch):
     monkeypatch.setattr(egress, "ledger", egress.HostLedger())
     policy = replace(XIAOHONGSHU.egress, _ledger=egress.HostLedger())

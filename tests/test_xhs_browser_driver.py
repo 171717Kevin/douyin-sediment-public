@@ -101,3 +101,25 @@ async def test_rednote_active_tabs(offline_page):
     await offline_page.eval_on_selector("#sub", "el => el.textContent = '笔记'")
     snap = await offline_page.evaluate(browser._SNAPSHOT)
     assert snap["active_tab"] is None and snap["active_subtab"] == "笔记"
+
+
+@pytest.mark.parametrize("variant", ["xhs-third-party-modal", "xhs-adaptive-login-modal"])
+async def test_rednote_login_modal(offline_page, variant):
+    await offline_page.set_content(f"""
+        <div id="modal" class="reds-modal reds-modal-open {variant} xhs-login-modal">登录</div>
+    """)
+
+    async def seen():
+        return (await offline_page.evaluate(browser._SNAPSHOT))["login_modal_visible"]
+
+    assert await seen()
+    await offline_page.eval_on_selector("#modal", "el => el.style.display = 'none'")
+    assert not await seen()
+    await offline_page.eval_on_selector(
+        "#modal", "el => { el.style.display = ''; el.classList.remove('reds-modal-open'); }"
+    )
+    assert not await seen()
+    await offline_page.eval_on_selector(
+        "#modal", "el => el.className = 'reds-modal reds-modal-open'"
+    )
+    assert not await seen()

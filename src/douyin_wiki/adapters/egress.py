@@ -161,8 +161,18 @@ class EgressPolicy:
 
 
 DOUYIN_EGRESS = EgressPolicy("douyin", HOSTS, PAGE_HOSTS, HOSTS, frozenset(), None)
+# Exact page hosts only: sibling subdomains, API hosts and media stay refused until
+# each one is reviewed individually.
+XIAOHONGSHU_PAGE_HOSTS = frozenset({
+    "www.rednote.com",
+    "fe-platform-s10.rednotecdn.com",  # page scripts
+    # Lets the page talk to its own API (login included); reading favorites is
+    # gated separately by api_hosts.
+    "webapi.rednote.com",
+    "as.rednote.com",  # security verification script, left to run normally
+})
 XIAOHONGSHU_EGRESS = EgressPolicy(
-    "xiaohongshu", (), frozenset(), (), frozenset(), HostLedger()
+    "xiaohongshu", (), XIAOHONGSHU_PAGE_HOSTS, (), frozenset(), HostLedger()
 )
 
 

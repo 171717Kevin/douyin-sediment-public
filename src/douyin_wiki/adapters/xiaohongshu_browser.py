@@ -60,7 +60,8 @@ _SNAPSHOT = """() => {
         active_subtab: subtab?.replace(/・[0-9]+$/, '') || null,
         verification_visible: !!find('.verify-slider, .captcha-slider, #captcha') ||
             /安全验证|安全限制|IP存在风险/.test(document.body?.innerText || ''),
-        login_modal_visible: !!find('.login-container, .login-modal, .login-box')
+        login_modal_visible: !!find('.login-container, .login-modal, .login-box, ' +
+            '.xhs-login-modal.reds-modal-open')
     };
 }"""
 
