@@ -18,7 +18,7 @@ from douyin_wiki.xhs_refresh import OperationBusy, Status, operation_lock
 USER = "a" * 24
 OTHER = "b" * 24
 HOST = "api.example.invalid"
-EXPLORE = "https://www.xiaohongshu.com/explore"
+EXPLORE = "https://www.rednote.com/explore"
 TOKEN, SIG, COOKIE = "SYNTHETIC_TOKEN", "SYNTHETIC_SIG", "SYNTHETIC_COOKIE"
 
 
@@ -344,6 +344,7 @@ def test_link(browser):
     [Status.UPDATED, Status.PARTIAL, Status.PAUSED, Status.PAGE_UNCONFIRMED, Status.START_FAILED],
 )
 def test_private_data(browser, caplog, status):
+    browser.profile = snapshot(url=favorites_url(USER) + "&xsec_token=" + TOKEN)
     if status is Status.START_FAILED:
         browser.fail = True
     if status is Status.PAUSED:
@@ -730,3 +731,54 @@ def test_early_pause_missing_list_and_lock_dir(browser, reason):
     assert result.status is Status.PAUSED and result.pause_reason is reason
     assert browser.pause().reason is reason
     assert not missing.exists()
+
+
+@pytest.mark.parametrize("host", ["rednote.com", "www.rednote.com", "webapi.rednote.com"])
+@pytest.mark.parametrize("status,reason", [
+    (461, R.VERIFICATION), (471, R.VERIFICATION), (429, R.RATE_LIMIT),
+    (401, R.PERMISSION), (403, R.PERMISSION), (406, R.PERMISSION),
+])
+def test_rednote_pause(browser, host, status, reason):
+    browser.events["explore"] = [http(status, host)]
+    result = browser.run()
+    assert result.status is Status.PAUSED and result.pause_reason is reason
+    assert browser.pause().reason is reason
+    assert browser.urls == [EXPLORE] and browser.scrolls == 0
+    assert browser.opens == browser.closes == 1
+
+
+@pytest.mark.parametrize("host", ["notrednote.com", "rednote.com.example.invalid"])
+def test_rednote_lookalike(browser, host):
+    browser.events["explore"] += [http(code, host) for code in (461, 471, 429, 401, 403, 406)]
+    assert browser.run().status is Status.UPDATED
+    assert browser.pause() is None
+
+
+def test_old_site_stops_before_profile(browser):
+    browser.login = snapshot(url="https://www.xiaohongshu.com/explore")
+    assert browser.run().status is Status.NOT_LOGGED_IN
+    assert browser.urls == [EXPLORE]
+
+
+@pytest.mark.parametrize("change", [
+    {"initial_state": None}, {"login_button_visible": True},
+    {"initial_state": None, "login_button_visible": True},
+])
+def test_favorites_page_without_the_account_is_not_confirmed(browser, change):
+    browser.profile = replace(browser.profile, **change)
+    result = browser.run()
+    assert result.status is Status.PAGE_UNCONFIRMED and result.read == 0
+    assert browser.scrolls == 0
+
+
+@pytest.mark.parametrize("change", [{"login_button_visible": True}, {"guest": True}])
+@pytest.mark.parametrize("stage", ["scroll", "close"])
+def test_logout_after_confirmation_pauses_and_drops_later_pages(browser, change, stage):
+    logged_out = replace(browser.profile, initial_state=None, **change)
+    browser.events["scroll"] = []
+    browser.events[stage] = [logged_out, page(2, False)]
+    result = browser.run()
+    assert result.status is Status.PAUSED and result.pause_reason is R.EXPIRED
+    assert result.read == 1
+    assert stage == "close" or browser.scrolls == 1
+    assert browser.pause().reason is R.EXPIRED

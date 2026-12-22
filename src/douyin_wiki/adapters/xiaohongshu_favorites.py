@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 from ..inbox_render import ChecklistItem
 from ..sediment_platforms import XIAOHONGSHU
 
-_HOST = "www.xiaohongshu.com"
+REDNOTE_HOST = "www.rednote.com"
 _PROFILE = "/user/profile/"
 _LOGIN = "/website-login/"
 _TABS = ("收藏", "笔记")
@@ -25,6 +25,7 @@ class PageSnapshot:
     active_subtab: str | None
     verification_visible: bool = False
     login_modal_visible: bool = False
+    guest: bool = False
 
 
 @dataclass(frozen=True)
@@ -83,12 +84,22 @@ def own_user_id(snapshot: PageSnapshot) -> str | None:
 
 
 def logged_in(first: PageSnapshot, second: PageSnapshot) -> bool:
-    return all(
-        own_user_id(snapshot) is not None
-        and not snapshot.login_button_visible
-        and _LOGIN not in snapshot.final_url
-        for snapshot in (first, second)
-    )
+    for snapshot in (first, second):
+        try:
+            url = urlsplit(snapshot.final_url)
+        except ValueError:
+            return False
+        if (
+            url.scheme != "https"
+            or url.netloc != REDNOTE_HOST
+            or own_user_id(snapshot) is None
+            or snapshot.login_button_visible
+            or snapshot.verification_visible
+            or snapshot.login_modal_visible
+            or _LOGIN in snapshot.final_url
+        ):
+            return False
+    return True
 
 
 def account_key(user_id: str) -> str:
@@ -98,7 +109,7 @@ def account_key(user_id: str) -> str:
 def favorites_url(user_id: str) -> str:
     if not isinstance(user_id, str) or not re.fullmatch(XIAOHONGSHU.id_pattern, user_id):
         raise ValueError("用户 ID 格式不正确")
-    return f"https://{_HOST}{_PROFILE}{user_id}?tab=favorite"
+    return f"https://{REDNOTE_HOST}{_PROFILE}{user_id}?tab=fav&subTab=note"
 
 
 def on_own_favorites(snapshot: PageSnapshot, user_id: str) -> bool:
@@ -106,11 +117,15 @@ def on_own_favorites(snapshot: PageSnapshot, user_id: str) -> bool:
         url = urlsplit(snapshot.final_url)
     except ValueError:
         return False
+    query = parse_qs(url.query, keep_blank_values=True)
     return (
         url.scheme == "https"
-        and url.netloc == _HOST
+        and url.netloc == REDNOTE_HOST
         and "#" not in snapshot.final_url
-        and url.query in ("", "tab=favorite")
+        and query.keys() <= {"tab", "subTab", "xsec_token", "xsec_source"}
+        and all(len(values) == 1 for values in query.values())
+        and ("tab" not in query or query["tab"] == ["fav"])
+        and ("subTab" not in query or query["subTab"] == ["note"])
         and url.path == _PROFILE + user_id
         and (snapshot.active_tab, snapshot.active_subtab) == _TABS
     )
@@ -214,7 +229,7 @@ def to_checklist_item(note: XhsNote) -> ChecklistItem:
         work_id=note.note_id,
         title=note.title,
         author=note.author,
-        url=f"https://{_HOST}/explore/{note.note_id}",
+        url=f"https://www.xiaohongshu.com/explore/{note.note_id}",
         media_label=note.media_label,
         image_post=not note.is_video,
     )

@@ -26,9 +26,10 @@ USER = "a" * 24
 OTHER = "b" * 24
 NOTE = "c" * 24
 TOKEN = "SYNTHETIC_TOKEN"
-PROFILE = f"https://www.xiaohongshu.com/user/profile/{USER}"
+PROFILE = f"https://www.rednote.com/user/profile/{USER}"
 SNAP = PageSnapshot(
-    PROFILE + "?tab=favorite", {"user": {"userInfo": {"userId": USER}}}, False, "收藏", "笔记"
+    PROFILE + "?tab=fav&subTab=note",
+    {"user": {"userInfo": {"userId": USER}}}, False, "收藏", "笔记"
 )
 HOST = "api.example.invalid"
 PATH = "/api/sns/web/v2/note/collect/page"
@@ -65,6 +66,9 @@ def test_missing_id(state):
 
 @pytest.mark.parametrize("bad", [
     replace(SNAP, login_button_visible=True),
+    replace(SNAP, verification_visible=True),
+    replace(SNAP, login_modal_visible=True),
+    replace(SNAP, final_url="https://www.rednote.com/website-login/"),
     replace(SNAP, final_url="https://www.xiaohongshu.com/website-login/"),
 ])
 def test_login_signals(bad):
@@ -215,3 +219,32 @@ def test_non_object_card(card):
     row = {"note_id": NOTE, "noteCard": card, "type": "video", "duration": 86400.0}
     page = read(body={"success": True, "data": DATA | {"notes": [row]}})
     assert page.notes == (XhsNote(NOTE, "", "", True, "1440:00", ""),)
+
+
+@pytest.mark.parametrize("origin", [
+    "https://www.xiaohongshu.com", "https://notrednote.com",
+    "https://www.rednote.com.example.invalid", "https://webapi.rednote.com",
+    "http://www.rednote.com", "https://www.rednote.com:443", "https://[",
+])
+def test_wrong_origin(origin):
+    bad = replace(SNAP, final_url=PROFILE.replace("https://www.rednote.com", origin))
+    assert not logged_in(bad, SNAP)
+    assert not logged_in(SNAP, bad)
+    assert not on_own_favorites(bad, USER)
+
+
+@pytest.mark.parametrize("query", [
+    "tab=fav", "subTab=note", "xsec_token=", "xsec_source=web",
+    f"subTab=note&xsec_token={TOKEN}&tab=fav&xsec_source=web",
+])
+def test_favorites_query(query):
+    assert on_own_favorites(replace(SNAP, final_url=PROFILE + "?" + query), USER)
+
+
+@pytest.mark.parametrize("query", [
+    "tab=favorite", "tab=", "subTab=", "subTab=album", "extra=", "extra", "=value",
+    "tab=fav&tab=fav", "subTab=note&subTab=", "xsec_token=&xsec_token=a",
+    "xsec_source=web&xsec_source=web", "tab=fav&%74ab=fav", "tab=fav&extra=",
+])
+def test_invalid_favorites_query(query):
+    assert not on_own_favorites(replace(SNAP, final_url=PROFILE + "?" + query), USER)

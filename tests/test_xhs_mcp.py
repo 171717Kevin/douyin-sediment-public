@@ -5,6 +5,7 @@ import shlex
 import shutil
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -281,6 +282,9 @@ async def test_errors(runtime, monkeypatch, caplog, fault):
     from douyin_wiki import xhs_mcp
 
     browser = Browser(runtime.root)
+    browser.profile = replace(
+        browser.profile, final_url=browser.profile.final_url + "&xsec_token=" + PROBES[0]
+    )
     browser.events["first"] = [page(), page(2)]
     browser.events["scroll"] = [http(461)]
     monkeypatch.setattr(xiaohongshu_browser, "open_browser", lambda *a, **kw: browser)
@@ -306,6 +310,8 @@ async def test_errors(runtime, monkeypatch, caplog, fault):
         again = await mcp.continue_xiaohongshu_refresh()
         check(again, "not_logged_in", LOGIN_AGAIN)
         assert again["can_continue"] and again["total"] == 2
+        checklist = (runtime.batches.vault / XIAOHONGSHU.checklist).read_text()
+        assert all(p not in checklist + str(again) for p in PROBES)
     else:
         check(result, "internal_error", INTERNAL)
         assert result["can_continue"] == (fault == "write")

@@ -13,6 +13,7 @@ from typing import Protocol
 from urllib.parse import urlsplit
 
 from .adapters.xiaohongshu_favorites import (
+    REDNOTE_HOST,
     CollectPage,
     ObservedResponse,
     PageSnapshot,
@@ -133,8 +134,8 @@ def _signal(event: Event, api_hosts: frozenset[str], user: str | None) -> StopRe
     host = url.hostname or ""
     if (
         host not in api_hosts
-        and host != "xiaohongshu.com"
-        and not host.endswith(".xiaohongshu.com")
+        and host not in ("xiaohongshu.com", "rednote.com")
+        and not host.endswith((".xiaohongshu.com", ".rednote.com"))
     ):
         return None
     if event.status in (461, 471):
@@ -214,6 +215,10 @@ def _refresh(
     def process(event: Event) -> None:
         nonlocal user, own, confirmed, failure, early_logout
         signal = _signal(event, api_hosts, user)
+        # 页面渲染途中可能短暂出现登录按钮或访客状态，确认收藏页之后再出现才算掉线。
+        lost = isinstance(event, PageSnapshot) and (event.login_button_visible or event.guest)
+        if confirmed and lost:
+            signal = signal or StopReason.EXPIRED
         if signal:
             _LOG.warning("%s", signal.value)
             if signal is StopReason.EXPIRED and user is None:
@@ -230,7 +235,11 @@ def _refresh(
         if navigation is None or not user or (not confirmed and clock() > deadline):
             return
         if isinstance(event, PageSnapshot):
-            own = on_own_favorites(event, user)
+            own = (
+                on_own_favorites(event, user)
+                and own_user_id(event) == user
+                and not event.login_button_visible
+            )
         else:
             page = read_collect_page(
                 event, user_id=user, api_hosts=api_hosts, navigation=navigation
@@ -258,7 +267,7 @@ def _refresh(
         nonlocal navigation, deadline
         if not checkpoint():
             return None
-        browser.navigate("https://www.xiaohongshu.com/explore")
+        browser.navigate(f"https://{REDNOTE_HOST}/explore")
         if not checkpoint():
             return None
         first = browser.snapshot()

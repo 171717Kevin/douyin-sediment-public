@@ -22,7 +22,7 @@ from douyin_wiki.adapters.xiaohongshu_favorites import (
     read_collect_page,
 )
 
-URL = "https://www.xiaohongshu.com/explore"
+URL = "https://www.rednote.com/explore"
 COLLECT = "/api/sns/web/v2/note/collect/page"
 
 
@@ -453,12 +453,13 @@ def test_equivalent_favorites(setup):
 
     with closing(b):
         first = b.navigate(url)
-        for address in (bare, url, favorites_url("b" * 24), bare):
+        tagged = url + "&xsec_token=SYNTHETIC_TOKEN&xsec_source=web"
+        for address in (bare, url, tagged, favorites_url("b" * 24), bare):
             b._call(visit(address))
         second = b.navigate(url)
         b._call(visit(bare))
     responses = [item for item in b.drain() if isinstance(item, ObservedResponse)]
-    assert [item.navigation for item in responses] == [first, first, 0, 0, second]
+    assert [item.navigation for item in responses] == [first, first, first, 0, 0, second]
     assert second > first
     assert isinstance(
         read_collect_page(

@@ -20,6 +20,7 @@ from .egress import XIAOHONGSHU_EGRESS, install_browser_guard
 from .egress_proxy import browser_network, proxy_options
 from .xiaohongshu_favorites import (
     _TABS,
+    REDNOTE_HOST,
     ObservedResponse,
     PageSnapshot,
     is_collect_path,
@@ -32,20 +33,31 @@ _LOG = logging.getLogger(__name__)
 _CALL_TIMEOUT = 60
 _CLOSE_TIMEOUT = 10
 
-# 选择器和初始状态路径以真实页面试做为准。
 _SNAPSHOT = """() => {
     const visible = el => !!el && el.getClientRects().length > 0 &&
         getComputedStyle(el).visibility !== 'hidden';
     const find = selector => [...document.querySelectorAll(selector)].find(visible);
-    const text = selector => find(selector)?.innerText?.trim() || null;
-    const id = window.__INITIAL_STATE__?.user?.userInfo?.userId;
+    const text = selector => [...document.querySelectorAll(selector)]
+        .filter(visible).map(el => el.innerText.trim()).find(Boolean) || null;
+    const unwrap = value => value?._value ?? value;
+    const user = window.__INITIAL_STATE__?.user;
+    const info = unwrap(user?.userInfo);
+    // 未登录的访客也可能带有用户 ID，不能当成本人账号。
+    const guest = unwrap(user?.loggedIn) === false || info?.guest === true;
+    const id = guest ? null : info?.userId;
+    const tab = text('div.reds-sticky-box.user-page-sticky > div.reds-sticky > ' +
+        'div.reds-tabs-list > div.reds-tab-item.active.sub-tab-list');
+    const subtab = text('div.tab-content-item > div.sub-tab-list > ' +
+        'div.reds-tabs-list > div.reds-tab-item.active');
     return {
         final_url: location.href,
-        initial_state: typeof id === 'string' ? {user: {userInfo: {userId: id}}} : null,
+        guest,
+        initial_state: typeof id === 'string' && id.trim()
+            ? {user: {userInfo: {userId: id}}} : null,
         login_button_visible: [...document.querySelectorAll('button, .login-btn')]
             .some(el => visible(el) && el.innerText?.trim() === '登录'),
-        active_tab: text('.user-page .tabs .active, .reds-tabs-list .active'),
-        active_subtab: text('.sub-tabs .active, .collect-tabs .active'),
+        active_tab: tab,
+        active_subtab: subtab?.replace(/・[0-9]+$/, '') || null,
         verification_visible: !!find('.verify-slider, .captcha-slider, #captcha') ||
             /安全验证|安全限制|IP存在风险/.test(document.body?.innerText || ''),
         login_modal_visible: !!find('.login-container, .login-modal, .login-box')
@@ -303,7 +315,7 @@ def wait_for_login(
         return min(_CALL_TIMEOUT, budget)
 
     try:
-        browser.navigate("https://www.xiaohongshu.com/explore", timeout=remaining())
+        browser.navigate(f"https://{REDNOTE_HOST}/explore", timeout=remaining())
         while clock() < deadline:
             first = browser.snapshot(timeout=remaining())
             sleep(min(0.8, remaining()))
