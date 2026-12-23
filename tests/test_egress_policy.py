@@ -53,7 +53,8 @@ def test_hosts():
         "webapi.rednote.com",
         "as.rednote.com",
     }
-    assert not any((xhs.browser_hosts, xhs.api_hosts, xhs.media_hosts))
+    assert xhs.api_hosts == {"webapi.rednote.com"}
+    assert not any((xhs.browser_hosts, xhs.media_hosts))
     assert xhs.ledger is not dy.ledger
 
 

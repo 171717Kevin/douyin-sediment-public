@@ -254,11 +254,18 @@ class XhsBrowser:
             self._events.popleft()
         return result
 
-    async def _drain(self):
-        return self._take()
+    async def _settle(self):
+        # 正文没读完就返回会挡住排在后面的暂停信号，调用方可能继续滚动。
+        while pending := [
+            item for item in self._events if isinstance(item, asyncio.Task) and not item.done()
+        ]:
+            await asyncio.wait(pending)
 
     def drain(self) -> list[Event]:
-        return self._take() if self._closed else self._call(self._drain())
+        if not self._closed:
+            self._call(self._settle())
+        # 由调用方取出：等待超时的话事件仍在队列里，关闭后还能取到。
+        return self._take()
 
     async def _shutdown(self):
         try:

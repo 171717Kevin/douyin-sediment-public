@@ -171,8 +171,10 @@ XIAOHONGSHU_PAGE_HOSTS = frozenset({
     "webapi.rednote.com",
     "as.rednote.com",  # security verification script, left to run normally
 })
+# The only host whose favorites-list responses the tool may read.
+XIAOHONGSHU_API_HOSTS = frozenset({"webapi.rednote.com"})
 XIAOHONGSHU_EGRESS = EgressPolicy(
-    "xiaohongshu", (), XIAOHONGSHU_PAGE_HOSTS, (), frozenset(), HostLedger()
+    "xiaohongshu", (), XIAOHONGSHU_PAGE_HOSTS, (), XIAOHONGSHU_API_HOSTS, HostLedger()
 )
 
 

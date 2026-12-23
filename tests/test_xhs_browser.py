@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from douyin_wiki import xhs_profile
+from douyin_wiki.adapters import egress
 from douyin_wiki.adapters import xiaohongshu_browser as browser
 from douyin_wiki.adapters.xiaohongshu_favorites import (
     CollectPage,
@@ -177,47 +178,100 @@ def test_response_order(setup):
         b.drain()
         b._call(emit())
         snap = b.snapshot()
-        assert b.drain() == []
 
         async def release():
+            listeners["response"](others[0])  # 等待期间新到的响应也要一起交出
             gate.set()
 
-        b._call(release())
+        # 正文没读完时 drain 不能先返回，否则调用方看不到后面的 429，会继续滚动。
+        with ThreadPoolExecutor(1) as pool:
+            drained = pool.submit(b.drain)
+            try:
+                with pytest.raises(TimeoutError):
+                    drained.result(timeout=0.2)
+            finally:
+                b._call(release())
+            events = drained.result(timeout=5)
     finally:
         b.close()
-    events = b.drain()
     assert events[0] == ObservedResponse(
         slow.url, "GET", "xhr", True, first, 200, {"success": True}
     )
     assert [event.status for event in events[1:3]] == [429, 429]
     assert events[3] == snap
+    assert [event.status for event in events[4:]] == [429]
     for response in others:
         response.json.assert_not_called()
 
 
-def test_approved_page_host_does_not_expose_collect_body(setup):
-    host = "webapi.rednote.com"
-    assert host in browser.XIAOHONGSHU_EGRESS.page_hosts
-    assert host not in browser.XIAOHONGSHU_EGRESS.api_hosts
+def test_drain_timeout_keeps_events(setup, monkeypatch):
     b = setup.open()
     request = Mock(frame=setup.page.main_frame, method="GET", resource_type="xhr")
+    response = Mock(request=request, url="https://api.invalid/other", status=429)
+    call = b._call
+
+    async def emit():
+        setup.listeners["response"](response)
+
+    def late(coroutine, **kwargs):
+        call(coroutine, **kwargs)
+        raise TimeoutError
+
+    try:
+        call(emit())
+        with monkeypatch.context() as patch:
+            patch.setattr(b, "_call", late)
+            with pytest.raises(TimeoutError):
+                b.drain()
+    finally:
+        b.close()
+    assert [event.status for event in b.drain()] == [429]
+
+
+@pytest.mark.parametrize(
+    ("host", "path", "readable"),
+    [
+        ("webapi.rednote.com", COLLECT, True),
+        ("webapi.rednote.com", "/prefix" + COLLECT, True),
+        ("webapi.rednote.com", "/api/sns/web/v2/user/me", False),
+        ("webapi.rednote.com", COLLECT + "/", False),
+        ("webapi.rednote.com", COLLECT + "/other", False),
+        ("webapi.rednote.com", "/other?next=" + COLLECT, False),
+        # 页面能连接的主机不等于工具能读取的主机。
+        ("www.rednote.com", COLLECT, False),
+        ("fe-platform-s10.rednotecdn.com", COLLECT, False),
+        ("as.rednote.com", COLLECT, False),
+        ("a.webapi.rednote.com", COLLECT, False),
+    ],
+)
+def test_only_approved_api_host_exposes_collect_body(setup, monkeypatch, host, path, readable):
+    b = setup.open()
+    # 启动时用测试名单，收响应时换回真实名单。
+    monkeypatch.setattr(browser, "XIAOHONGSHU_EGRESS", egress.XIAOHONGSHU_EGRESS)
+    request = Mock(frame=setup.page.main_frame, method="GET", resource_type="xhr")
+    body = {"success": True}
     response = Mock(
         request=request,
-        url=f"https://{host}{COLLECT}",
+        url=f"https://{host}{path}",
         status=200,
-        json=AsyncMock(return_value={"success": True}),
+        json=AsyncMock(return_value=body),
     )
 
     async def emit():
         setup.listeners["response"](response)
+        await asyncio.sleep(0)
 
     try:
         b._call(emit())
     finally:
         b.close()
     (event,) = b.drain()
-    assert event.status == 200 and event.body is None
-    response.json.assert_not_called()
+    assert event.status == 200
+    assert event.body == (body if readable else None)
+    if readable:
+        response.json.assert_awaited_once_with()
+    else:
+        response.json.assert_not_called()
 
 
 @pytest.mark.parametrize("logged", [True, False])
