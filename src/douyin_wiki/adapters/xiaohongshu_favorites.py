@@ -1,9 +1,11 @@
 """离线识别用户的收藏页和该页收到的笔记列表。"""
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from enum import StrEnum
+from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
 
 from ..inbox_render import ChecklistItem
@@ -12,7 +14,7 @@ from ..sediment_platforms import XIAOHONGSHU
 REDNOTE_HOST = "www.rednote.com"
 _PROFILE = "/user/profile/"
 _LOGIN = "/website-login/"
-_TABS = ("收藏", "笔记")
+_TABS = ("fav", "note")
 _COLLECT = "/api/sns/web/v2/note/collect/page"
 
 
@@ -26,6 +28,7 @@ class PageSnapshot:
     verification_visible: bool = False
     login_modal_visible: bool = False
     guest: bool = False
+    current_page_user_id: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -51,8 +54,8 @@ class XhsNote:
 
 @dataclass(frozen=True)
 class CollectPage:
-    requested_cursor: str
-    next_cursor: str
+    requested_cursor: str = field(repr=False)
+    next_cursor: str = field(repr=False)
     has_more: bool
     notes: tuple[XhsNote, ...]
     skipped: int
@@ -69,6 +72,7 @@ class Rejection(StrEnum):
     MULTIPLE_USERS = "multiple_users"
     OTHER_USER = "other_user"
     STATUS = "status"
+    EMPTY_DOCUMENT = "empty_document"
     BODY = "body"
     SUCCESS = "success"
     DATA = "data"
@@ -113,21 +117,29 @@ def favorites_url(user_id: str) -> str:
 
 
 def on_own_favorites(snapshot: PageSnapshot, user_id: str) -> bool:
+    return (
+        not snapshot.guest
+        and snapshot.current_page_user_id == user_id
+        and (snapshot.active_tab, snapshot.active_subtab) == _TABS
+        and is_favorites_url(snapshot.final_url, user_id)
+    )
+
+
+def is_favorites_url(address: str, user_id: str) -> bool:
     try:
-        url = urlsplit(snapshot.final_url)
+        url = urlsplit(address)
     except ValueError:
         return False
     query = parse_qs(url.query, keep_blank_values=True)
     return (
         url.scheme == "https"
         and url.netloc == REDNOTE_HOST
-        and "#" not in snapshot.final_url
+        and "#" not in address
         and query.keys() <= {"tab", "subTab", "xsec_token", "xsec_source"}
         and all(len(values) == 1 for values in query.values())
         and ("tab" not in query or query["tab"] == ["fav"])
         and ("subTab" not in query or query["subTab"] == ["note"])
         and url.path == _PROFILE + user_id
-        and (snapshot.active_tab, snapshot.active_subtab) == _TABS
     )
 
 
@@ -181,6 +193,14 @@ def read_collect_page(
         return Rejection.NAVIGATION
     if resp.method != "GET":
         return Rejection.METHOD
+    if resp.resource_type == "document" and is_favorites_url(resp.url, user_id):
+        if resp.status != 200:
+            return Rejection.STATUS
+        if resp.body is None:
+            return Rejection.EMPTY_DOCUMENT
+        if isinstance(resp.body, (CollectPage, Rejection)):
+            return resp.body
+        return Rejection.BODY
     if resp.resource_type not in ("xhr", "fetch"):
         return Rejection.RESOURCE_TYPE
     try:
@@ -213,6 +233,10 @@ def read_collect_page(
     if not isinstance(rows, list) or not isinstance(more, bool) or not isinstance(cursor, str):
         return Rejection.DATA
 
+    return _collect(rows, query.get("cursor", [""])[0], cursor, more)
+
+
+def _collect(rows: list, requested: str, cursor: str, more: bool) -> CollectPage:
     notes: dict[str, XhsNote] = {}
     skipped = 0
     for row in rows:
@@ -221,7 +245,7 @@ def read_collect_page(
             skipped += 1
         else:
             notes.setdefault(note.note_id, note)
-    return CollectPage(query.get("cursor", [""])[0], cursor, more, tuple(notes.values()), skipped)
+    return CollectPage(requested, cursor, more, tuple(notes.values()), skipped)
 
 
 def to_checklist_item(note: XhsNote) -> ChecklistItem:
@@ -233,3 +257,84 @@ def to_checklist_item(note: XhsNote) -> ChecklistItem:
         media_label=note.media_label,
         image_post=not note.is_video,
     )
+
+
+class _InitialState(HTMLParser):
+    script = False
+    payload = None
+
+    def handle_starttag(self, tag, attrs):
+        self.script = tag == "script"
+
+    def handle_endtag(self, tag):
+        self.script = False
+
+    def handle_data(self, data):
+        if not self.script:
+            return
+        match = re.fullmatch(
+            r"\s*window\.__INITIAL_STATE__\s*=\s*(\{.*\})\s*;?\s*", data, re.DOTALL
+        )
+        if match:
+            self.payload = match[1]
+
+
+# 先完整匹配字符串（含转义字符），只替换字符串外的值：
+# undefined 和空的 Set / Map 换成 null，非空的只留下里面的数组。
+# 没有闭合的字符串一次匹配到结尾，避免反复回溯；随后按格式错误拒绝。
+_LITERAL = re.compile(
+    r'("(?:[^"\\]++|\\[\s\S])*+(?:"|\\?\Z))|'
+    r"(\bundefined\b|\bnew (?:Set|Map)\(\))|\bnew (?:Set|Map)\(|\)"
+)
+
+
+def _unwrap(value):
+    if isinstance(value, dict) and value.get("_value") is not None:
+        return value["_value"]
+    return value
+
+
+def read_first_page(html: str, user_id: str) -> CollectPage | Rejection | None:
+    parser = _InitialState()
+    try:
+        parser.feed(html)
+        parser.close()
+        if parser.payload is None:
+            return Rejection.DATA
+        data = _LITERAL.sub(lambda m: m[1] or ("null" if m[2] else ""), parser.payload)
+        user = _unwrap(json.loads(data)["user"])
+        info = _unwrap(user["userInfo"])
+        tab = _unwrap(user["activeTab"])
+        subtab = _unwrap(user["activeSubTab"])
+        index = tab["index"]
+        if (
+            _unwrap(user.get("loggedIn")) is False
+            or info.get("guest") is True
+            or info["userId"] != user_id
+            or _unwrap(user["currentPageUserId"]) != user_id
+            or (tab["query"], subtab["query"]) != _TABS
+            or type(index) is not int
+            or index < 0
+        ):
+            return Rejection.DATA
+        notes = _unwrap(user["notes"])
+        queries = _unwrap(user["noteQueries"])
+        if not isinstance(notes, list) or not isinstance(queries, list):
+            return Rejection.DATA
+        rows = _unwrap(notes[index])
+        query = _unwrap(queries[index])
+        cursor, more = query["cursor"], query["hasMore"]
+    except (ValueError, TypeError, AttributeError, KeyError, IndexError, RecursionError):
+        return Rejection.DATA
+    if (
+        not isinstance(rows, list)
+        or not isinstance(cursor, str)
+        or not isinstance(more, bool)
+        or (more and not cursor)
+    ):
+        return Rejection.DATA
+    rendered = [row for row in rows if isinstance(row, dict) and row.get("ssrRendered") is True]
+    if not rendered:
+        return None
+    page = _collect(rendered, "", cursor, more)
+    return page if page.notes else Rejection.DATA

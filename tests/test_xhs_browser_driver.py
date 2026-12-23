@@ -78,29 +78,17 @@ async def test_rednote_guest_is_not_an_account(offline_page):
 
 
 async def test_rednote_active_tabs(offline_page):
-    await offline_page.set_content("""
-        <div class="reds-tabs-list"><div class="reds-tab-item active"></div></div>
-        <div class="reds-sticky-box user-page-sticky"><div class="reds-sticky">
-          <div class="reds-tabs-list">
-            <div hidden class="reds-tab-item active sub-tab-list">发布</div>
-            <div id="main" class="reds-tab-item active sub-tab-list">收藏</div>
-          </div>
-        </div></div>
-        <div class="tab-content-item"><div class="sub-tab-list"><div class="reds-tabs-list">
-          <div style="visibility:hidden" class="reds-tab-item active">专辑・3</div>
-          <div id="sub" class="reds-tab-item active">笔记・12</div>
-        </div></div></div>
-    """)
-    snap = await offline_page.evaluate(browser._SNAPSHOT)
-    assert (snap["active_tab"], snap["active_subtab"]) == ("收藏", "笔记")
-    for label in ("专辑・3", "笔记本・3", "笔记・1万", "笔记・1,234", "笔记・", ""):
-        await offline_page.eval_on_selector("#sub", "(el, s) => el.textContent = s", label)
+    await offline_page.set_content("<div>Favorites</div><div>Notes</div>")
+    for tab, subtab in (("fav", "note"), ("posted", "note"), ("fav", "album"), (None, "note")):
+        user = {
+            "activeTab": {"_value": {"query": tab}},
+            "activeSubTab": {"query": subtab},
+            "currentPageUserId": {"_value": "a" * 24},
+        }
+        await offline_page.evaluate("user => window.__INITIAL_STATE__ = {user}", user)
         snap = await offline_page.evaluate(browser._SNAPSHOT)
-        assert snap["active_tab"] == "收藏" and snap["active_subtab"] != "笔记"
-    await offline_page.eval_on_selector("#main", "el => el.hidden = true")
-    await offline_page.eval_on_selector("#sub", "el => el.textContent = '笔记'")
-    snap = await offline_page.evaluate(browser._SNAPSHOT)
-    assert snap["active_tab"] is None and snap["active_subtab"] == "笔记"
+        assert (snap["active_tab"], snap["active_subtab"]) == (tab, subtab)
+        assert snap["current_page_user_id"] == "a" * 24
 
 
 @pytest.mark.parametrize("variant", ["xhs-third-party-modal", "xhs-adaptive-login-modal"])

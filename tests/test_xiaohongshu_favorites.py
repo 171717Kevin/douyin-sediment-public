@@ -29,7 +29,7 @@ TOKEN = "SYNTHETIC_TOKEN"
 PROFILE = f"https://www.rednote.com/user/profile/{USER}"
 SNAP = PageSnapshot(
     PROFILE + "?tab=fav&subTab=note",
-    {"user": {"userInfo": {"userId": USER}}}, False, "收藏", "笔记"
+    {"user": {"userInfo": {"userId": USER}}}, False, "fav", "note", current_page_user_id=USER
 )
 HOST = "api.example.invalid"
 PATH = "/api/sns/web/v2/note/collect/page"

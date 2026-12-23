@@ -8,7 +8,7 @@ from collections import deque
 from contextlib import AsyncExitStack, ExitStack, suppress
 from dataclasses import replace
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from weakref import WeakKeyDictionary
 
 from playwright.async_api import async_playwright
@@ -19,13 +19,14 @@ from ..xhs_refresh import Event
 from .egress import XIAOHONGSHU_EGRESS, install_browser_guard
 from .egress_proxy import browser_network, proxy_options
 from .xiaohongshu_favorites import (
-    _TABS,
     REDNOTE_HOST,
     ObservedResponse,
     PageSnapshot,
+    Rejection,
     is_collect_path,
+    is_favorites_url,
     logged_in,
-    on_own_favorites,
+    read_first_page,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -37,27 +38,22 @@ _SNAPSHOT = """() => {
     const visible = el => !!el && el.getClientRects().length > 0 &&
         getComputedStyle(el).visibility !== 'hidden';
     const find = selector => [...document.querySelectorAll(selector)].find(visible);
-    const text = selector => [...document.querySelectorAll(selector)]
-        .filter(visible).map(el => el.innerText.trim()).find(Boolean) || null;
     const unwrap = value => value?._value ?? value;
-    const user = window.__INITIAL_STATE__?.user;
+    const user = unwrap(window.__INITIAL_STATE__?.user);
     const info = unwrap(user?.userInfo);
     // 未登录的访客也可能带有用户 ID，不能当成本人账号。
     const guest = unwrap(user?.loggedIn) === false || info?.guest === true;
     const id = guest ? null : info?.userId;
-    const tab = text('div.reds-sticky-box.user-page-sticky > div.reds-sticky > ' +
-        'div.reds-tabs-list > div.reds-tab-item.active.sub-tab-list');
-    const subtab = text('div.tab-content-item > div.sub-tab-list > ' +
-        'div.reds-tabs-list > div.reds-tab-item.active');
     return {
         final_url: location.href,
         guest,
         initial_state: typeof id === 'string' && id.trim()
             ? {user: {userInfo: {userId: id}}} : null,
         login_button_visible: [...document.querySelectorAll('button, .login-btn')]
-            .some(el => visible(el) && el.innerText?.trim() === '登录'),
-        active_tab: tab,
-        active_subtab: subtab?.replace(/・[0-9]+$/, '') || null,
+            .some(el => visible(el) && ['登录', '登錄', 'Log in'].includes(el.innerText?.trim())),
+        active_tab: unwrap(user?.activeTab)?.query ?? null,
+        active_subtab: unwrap(user?.activeSubTab)?.query ?? null,
+        current_page_user_id: unwrap(user?.currentPageUserId) ?? null,
         verification_visible: !!find('.verify-slider, .captcha-slider, #captcha') ||
             /安全验证|安全限制|IP存在风险/.test(document.body?.innerText || ''),
         login_modal_visible: !!find('.login-container, .login-modal, .login-box, ' +
@@ -66,12 +62,14 @@ _SNAPSHOT = """() => {
 }"""
 
 
-async def _read_body(response, event):
+async def _read_body(response, event, document_user=None):
     try:
         async with asyncio.timeout(30):
+            if document_user is not None:
+                return replace(event, body=read_first_page(await response.text(), document_user))
             return replace(event, body=await response.json())
     except (Exception, asyncio.CancelledError):
-        return event
+        return replace(event, body=Rejection.BODY) if document_user is not None else event
 
 
 async def _cleanup(callback, *args, network=False):
@@ -165,7 +163,10 @@ class XhsBrowser:
         with suppress(Exception):
             frame = request.frame
             if self._page is not None and frame == self._page.main_frame:
-                self._requests[request] = self._active
+                # 主文档请求早于 framenavigated，接口请求仍须等主框架就位。
+                self._requests[request] = (
+                    self._navigation if request.resource_type == "document" else self._active
+                )
 
     def _matches_target(self, url):
         target = self._target_url
@@ -175,10 +176,7 @@ class XhsBrowser:
             return True
         user = urlsplit(target).path.rsplit("/", 1)[-1]
         # 这里只复用收藏页的地址判定，真实标签仍由 snapshot 采集并校验。
-        return all(
-            on_own_favorites(PageSnapshot(address, None, False, *_TABS), user)
-            for address in (target, url)
-        )
+        return all(is_favorites_url(address, user) for address in (target, url))
 
     def _frame(self, frame):
         if frame == frame.page.main_frame:
@@ -208,7 +206,23 @@ class XhsBrowser:
         )
         with suppress(ValueError):
             url = urlsplit(event.url)
-            if url.hostname in XIAOHONGSHU_EGRESS.api_hosts and is_collect_path(url.path):
+            if event.resource_type == "document":
+                user = url.path.rsplit("/", 1)[-1]
+                query = parse_qs(url.query)
+                if (
+                    main
+                    and (query.get("tab"), query.get("subTab")) == (["fav"], ["note"])
+                    and event.navigation == self._navigation
+                    and event.navigation > 0
+                    and event.method == "GET"
+                    and event.status == 200
+                    and user
+                    and is_favorites_url(event.url, user)
+                    and self._matches_target(event.url)
+                ):
+                    self._events.append(asyncio.create_task(_read_body(response, event, user)))
+                    return
+            elif url.hostname in XIAOHONGSHU_EGRESS.api_hosts and is_collect_path(url.path):
                 self._events.append(asyncio.create_task(_read_body(response, event)))
                 return
         self._events.append(event)

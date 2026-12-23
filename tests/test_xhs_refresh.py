@@ -24,7 +24,7 @@ TOKEN, SIG, COOKIE = "SYNTHETIC_TOKEN", "SYNTHETIC_SIG", "SYNTHETIC_COOKIE"
 
 def snapshot(user=USER, url=EXPLORE):
     state = {"user": {"userInfo": {"userId": user}}, "cookie": COOKIE}
-    return PageSnapshot(url, state, False, "收藏", "笔记")
+    return PageSnapshot(url, state, False, "fav", "note", current_page_user_id=user)
 
 
 def page(i=1, more=True):

@@ -115,13 +115,14 @@ def _signal(event: Event, api_hosts: frozenset[str], user: str | None) -> StopRe
     if isinstance(event, PageSnapshot):
         if event.verification_visible:
             return StopReason.VERIFICATION
-        if event.login_modal_visible:
-            return StopReason.EXPIRED
         try:
-            if "/website-login/" in urlsplit(event.final_url).path:
-                return StopReason.EXPIRED
+            path = urlsplit(event.final_url).path
         except ValueError:
-            pass
+            path = ""
+        if path == "/website-login/captcha" or path.startswith("/website-login/captcha/"):
+            return StopReason.VERIFICATION
+        if event.login_modal_visible or "/website-login/" in path:
+            return StopReason.EXPIRED
         current = own_user_id(event)
         if user and current and user != current:
             return StopReason.ACCOUNT_CHANGED
@@ -210,10 +211,11 @@ def _refresh(
     own = False
     confirmed = False
     pending: list[CollectPage] = []
+    missing_first = False
     failure = FailureReason.OWNERSHIP
 
     def process(event: Event) -> None:
-        nonlocal user, own, confirmed, failure, early_logout
+        nonlocal user, own, confirmed, failure, early_logout, missing_first
         signal = _signal(event, api_hosts, user)
         # 页面渲染途中可能短暂出现登录按钮或访客状态，确认收藏页之后再出现才算掉线。
         lost = isinstance(event, PageSnapshot) and (event.login_button_visible or event.guest)
@@ -247,6 +249,12 @@ def _refresh(
             if isinstance(page, Rejection):
                 if page in (Rejection.BODY, Rejection.DATA):
                     failure = FailureReason.STRUCTURE
+                return
+            # 首份数据已越过第一页，迟到的第一页也不能补作本次确认。
+            if not confirmed and not pending and page.requested_cursor:
+                missing_first = True
+                failure = FailureReason.STRUCTURE
+            if missing_first:
                 return
             pending.append(page)
         if own and pending:
