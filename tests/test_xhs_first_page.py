@@ -247,3 +247,47 @@ def test_unclosed_string_is_rejected_quickly(tail):
     started = time.perf_counter()
     assert fav.read_first_page(broken, USER) is fav.Rejection.DATA
     assert time.perf_counter() - started < 1
+
+
+@pytest.mark.parametrize("mode", ["late", "redirected", "left"])
+def test_old_page_address_change_during_navigation(setup, mode):  # noqa: F811
+    frame = setup.page.main_frame
+
+    def move(url):
+        frame.url = url
+        setup.listeners["framenavigated"](frame)
+
+    def respond(url, kind, **kwargs):
+        request = Mock(frame=frame, method="GET", resource_type=kind)
+        setup.listeners["request"](request)
+        response = Mock(request=request, url=url, status=200, **kwargs)
+        setup.listeners["response"](response)
+
+    api = "https://api.invalid" + COLLECT + "?user_id=" + USER
+
+    async def goto(url, **kwargs):
+        move("https://www.rednote.com/")  # 旧页面的脚本在新页面就位前改了自己的地址
+        respond(api, "xhr", json=AsyncMock(return_value={}))
+        if mode == "redirected":
+            return
+        respond(url, "document", text=AsyncMock(return_value=html(state())))
+        move(url)
+        if mode == "left":
+            move(EXPLORE)
+            move(url)
+
+    async def after():
+        if mode == "redirected":
+            move(URL)
+        respond(api, "xhr", json=AsyncMock(return_value={}))
+
+    setup.page.goto = goto
+    with closing(setup.open()) as browser:
+        navigation = browser.navigate(URL)
+        browser._call(after())
+        events = [e for e in browser.drain() if isinstance(e, fav.ObservedResponse)]
+    # 旧页面发出的请求始终不算；离开过目标页或被带去别处后也不再算。
+    assert events[0].navigation == 0
+    assert events[-1].navigation == (navigation if mode == "late" else 0)
+    if mode != "redirected":
+        assert isinstance(events[1].body, fav.CollectPage)

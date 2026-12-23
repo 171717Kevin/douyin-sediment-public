@@ -99,6 +99,7 @@ class XhsBrowser:
         self._navigation = 0
         self._active = 0
         self._target_url = None
+        self._loading = False
         self._page = None
         self._requests = WeakKeyDictionary()
         self._events: deque[Event | asyncio.Task] = deque()
@@ -184,8 +185,10 @@ class XhsBrowser:
                 if self._matches_target(frame.url):
                     self._active = self._navigation
                 else:
+                    # 跳转途中旧页面的脚本仍可能改自己的地址，这时目标页还没就位，不能丢掉目标。
+                    if self._active or not self._loading:
+                        self._target_url = None
                     self._active = 0
-                    self._target_url = None
             # 跳转即刻入队，以免后续跳转覆盖登录失效地址。
             self._events.append(PageSnapshot(frame.url, None, False, None, None, False, False))
 
@@ -231,12 +234,16 @@ class XhsBrowser:
         self._navigation += 1
         self._active = 0
         self._target_url = url
+        self._loading = True
         try:
             await self._page.goto(url, wait_until="domcontentloaded")
         except BaseException:
             self._active = 0
-            self._target_url = None
             raise
+        finally:
+            self._loading = False
+            if not self._active:
+                self._target_url = None
         return self._navigation
 
     def navigate(self, url: str, *, timeout=None) -> int:
