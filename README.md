@@ -114,7 +114,7 @@ frontmatter 记录 `type: source`、平台、原链接、作品 ID、作者、�
 ### 1. 安装
 
 ```bash
-git clone https://github.com/KevinLi2004628/douyin-sediment-public.git douyin-sediment
+git clone https://github.com/171717Kevin/douyin-sediment-public.git douyin-sediment
 cd douyin-sediment
 uv sync --locked --extra dev --extra asr --extra ocr --extra mlx
 uv run --no-sync python -m playwright install chromium
