@@ -1,13 +1,10 @@
 """Durable import batches for works selected in the Obsidian checklist."""
 
-import fcntl
 import hashlib
 import os
 import re
 import sqlite3
 import tempfile
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +26,8 @@ from .inbox import (
     parse_selection,
     update_checklist,
 )
+from .sediment_platforms import DOUYIN
+from .sediment_state import import_lock, initialize_state
 
 IMPORT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS import_batches (
@@ -37,6 +36,7 @@ CREATE TABLE IF NOT EXISTS import_batches (
 );
 CREATE TABLE IF NOT EXISTS import_items (
     batch_id TEXT NOT NULL REFERENCES import_batches(id),
+    platform TEXT NOT NULL CHECK (platform IN ('douyin','xiaohongshu')),
     work_id TEXT NOT NULL,
     position INTEGER NOT NULL,
     original_row TEXT NOT NULL,
@@ -46,10 +46,10 @@ CREATE TABLE IF NOT EXISTS import_items (
     failure_no INTEGER,
     failure_reason TEXT,
     synced INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (batch_id, work_id)
+    PRIMARY KEY (batch_id, platform, work_id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS one_active_import_per_work
-    ON import_items(work_id) WHERE state IN ('pending', 'writing', 'imported');
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_import_per_item
+    ON import_items(platform, work_id) WHERE state IN ('pending', 'writing', 'imported');
 CREATE TABLE IF NOT EXISTS import_pauses (
     batch_id TEXT PRIMARY KEY REFERENCES import_batches(id),
     reason TEXT NOT NULL
@@ -62,33 +62,42 @@ CREATE TABLE IF NOT EXISTS import_undo_runs (
 );
 CREATE TABLE IF NOT EXISTS import_source_feedback (
     batch_id TEXT NOT NULL,
+    platform TEXT NOT NULL CHECK (platform IN ('douyin','xiaohongshu')),
     work_id TEXT NOT NULL,
     no_content INTEGER NOT NULL,
     review_reason TEXT NOT NULL,
     topic TEXT NOT NULL,
     candidate_topic TEXT NOT NULL,
-    PRIMARY KEY (batch_id, work_id),
-    FOREIGN KEY (batch_id, work_id) REFERENCES import_items(batch_id, work_id)
+    PRIMARY KEY (batch_id, platform, work_id),
+    FOREIGN KEY (batch_id, platform, work_id) REFERENCES import_items(batch_id, platform, work_id)
 );
 CREATE TABLE IF NOT EXISTS import_source_removed (
     batch_id TEXT NOT NULL,
+    platform TEXT NOT NULL CHECK (platform IN ('douyin','xiaohongshu')),
     work_id TEXT NOT NULL,
     seq INTEGER NOT NULL,
     text TEXT NOT NULL,
-    PRIMARY KEY (batch_id, work_id, seq),
-    FOREIGN KEY (batch_id, work_id) REFERENCES import_items(batch_id, work_id)
+    PRIMARY KEY (batch_id, platform, work_id, seq),
+    FOREIGN KEY (batch_id, platform, work_id) REFERENCES import_items(batch_id, platform, work_id)
 );
 CREATE TABLE IF NOT EXISTS import_attachments (
     batch_id TEXT NOT NULL,
+    platform TEXT NOT NULL CHECK (platform IN ('douyin','xiaohongshu')),
     work_id TEXT NOT NULL,
     name TEXT NOT NULL,
     digest TEXT NOT NULL,
-    PRIMARY KEY (batch_id, work_id, name),
-    FOREIGN KEY (batch_id, work_id) REFERENCES import_items(batch_id, work_id)
+    PRIMARY KEY (batch_id, platform, work_id, name),
+    FOREIGN KEY (batch_id, platform, work_id) REFERENCES import_items(batch_id, platform, work_id)
 );
 CREATE TABLE IF NOT EXISTS import_failures (
-    work_id TEXT PRIMARY KEY,
-    count INTEGER NOT NULL
+    platform TEXT NOT NULL CHECK (platform IN ('douyin','xiaohongshu')),
+    work_id TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (platform, work_id)
+);
+CREATE TABLE IF NOT EXISTS sediment_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 """
 
@@ -174,18 +183,16 @@ class ImportBatches:
     def __init__(self, db: Database, vault: Path) -> None:
         self.db = db
         self.vault = vault
-        if vault.resolve() in (db.path.resolve(), *db.path.resolve().parents):
+        if (db.path.parent.resolve() / db.path.name).is_relative_to(vault.resolve()):
             raise ValueError("导入状态库必须位于 Vault 外")
         self.sources = vault / "05 知识库/10-原始资料/抖音"
-        self.checklist = vault / "00 收件箱/抖音待选清单.md"
+        self.platform = DOUYIN
+        self.checklist = vault / self.platform.checklist
         self.checklist_lock = db.path.with_suffix(".inbox.lock")
-        self.db.initialize()
+        self.upgrade_notice = initialize_state(db)
 
-    @contextmanager
-    def _locked(self) -> Iterator[None]:
-        with self.db.path.with_suffix(".import.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            yield
+    def _locked(self):
+        return import_lock(self.db.path)
 
     def verify_path(self, path: Path) -> None:
         for part in (path, *path.parents):
@@ -207,7 +214,8 @@ class ImportBatches:
 
     def _rows(self, conn: sqlite3.Connection, batch_id: str) -> list[sqlite3.Row]:
         return conn.execute(
-            "SELECT * FROM import_items WHERE batch_id=? ORDER BY position", (batch_id,)
+            "SELECT * FROM import_items WHERE batch_id=? AND platform=? ORDER BY position",
+            (batch_id, self.platform.key),
         ).fetchall()
 
     def _batch(self, conn: sqlite3.Connection, batch_id: str) -> ImportBatch:
@@ -245,26 +253,34 @@ class ImportBatches:
             for item in rows:
                 if item["state"] in {"skipped", "imported"} and item["source_name"]:
                     text = apply_import_status(
-                        text, item["work_id"], source=Path(item["source_name"]).stem
+                        text, item["work_id"], source=Path(item["source_name"]).stem,
+                        platform=self.platform,
                     )
                 elif item["state"] == "unavailable":
-                    text = apply_import_status(text, item["work_id"], unavailable=True)
+                    text = apply_import_status(
+                        text, item["work_id"], unavailable=True, platform=self.platform
+                    )
                 elif item["state"] == "failed":
-                    text = apply_import_status(text, item["work_id"], failures=item["failure_no"])
+                    text = apply_import_status(
+                        text, item["work_id"], failures=item["failure_no"], platform=self.platform
+                    )
             return text
 
         update_checklist(self.checklist, transform, lock_path=self.checklist_lock)
         with self.db.connect() as conn:
             conn.executemany(
-                "UPDATE import_items SET synced=1 WHERE batch_id=? AND work_id=?",
-                [(row["batch_id"], row["work_id"]) for row in rows],
+                "UPDATE import_items SET synced=1 WHERE batch_id=? AND platform=? AND work_id=?",
+                [(row["batch_id"], self.platform.key, row["work_id"]) for row in rows],
             )
 
     def _recover(self) -> None:
         with self.db.connect() as conn:
             if conn.execute("SELECT 1 FROM import_undo_runs WHERE completed=0").fetchone():
                 raise ImportConflict("有未完成的批次撤销，请先继续撤销")
-            rows = conn.execute("SELECT * FROM import_items WHERE state='writing'").fetchall()
+            rows = conn.execute(
+                "SELECT * FROM import_items WHERE platform=? AND state='writing'",
+                (self.platform.key,),
+            ).fetchall()
         for row in rows:
             path = self.sources / row["source_name"]
             self.verify_path(path)
@@ -280,8 +296,9 @@ class ImportBatches:
                 raise ImportConflict(f"来源内容已改变：{path.name}")
             with self.db.connect() as conn:
                 attachments = conn.execute(
-                    "SELECT name,digest FROM import_attachments WHERE batch_id=? AND work_id=?",
-                    (row["batch_id"], row["work_id"]),
+                    "SELECT name,digest FROM import_attachments "
+                    "WHERE batch_id=? AND platform=? AND work_id=?",
+                    (row["batch_id"], self.platform.key, row["work_id"]),
                 ).fetchall()
             for asset in attachments:
                 validate_attachment_name(asset["name"])
@@ -304,12 +321,17 @@ class ImportBatches:
                     if active.pending:
                         return active
                 self.verify_path(self.checklist)
-                text = self.checklist.read_text()
-                rows = checklist_rows(text)
-                selected = parse_selection(text)
+                try:
+                    text = self.checklist.read_text()
+                except FileNotFoundError:
+                    return None
+                rows = checklist_rows(text, platform=self.platform)
+                selected = parse_selection(text, platform=self.platform)
                 existing = self._existing_sources()
                 recorded = conn.execute(
-                    "SELECT work_id, source_name FROM import_items WHERE state='imported'"
+                    "SELECT work_id, source_name FROM import_items "
+                    "WHERE platform=? AND state='imported'",
+                    (self.platform.key,),
                 ).fetchall()
                 for row in recorded:
                     existing.setdefault(row["work_id"], row["source_name"])
@@ -335,11 +357,12 @@ class ImportBatches:
                 actual = set(pending[:20])
                 conn.executemany(
                     """INSERT INTO import_items
-                       (batch_id,work_id,position,original_row,state,source_name)
-                       VALUES (?,?,?,?,?,?)""",
+                       (batch_id,platform,work_id,position,original_row,state,source_name)
+                       VALUES (?,?,?,?,?,?,?)""",
                     [
                         (
                             batch_id,
+                            self.platform.key,
                             work_id,
                             index,
                             rows[work_id],
@@ -377,8 +400,8 @@ class ImportBatches:
             with self.db.connect() as conn:
                 conn.execute(
                     "UPDATE import_items SET state='unavailable',failure_reason=? "
-                    "WHERE batch_id=? AND work_id=? AND state='pending'",
-                    ("作品已删除、设为私密或不可访问", batch_id, work_id),
+                    "WHERE batch_id=? AND platform=? AND work_id=? AND state='pending'",
+                    ("作品已删除、设为私密或不可访问", batch_id, self.platform.key, work_id),
                 )
             with self.db.connect() as conn:
                 self._sync_rows([self._item(conn, batch_id, work_id)])
@@ -408,7 +431,8 @@ class ImportBatches:
 
     def _item(self, conn: sqlite3.Connection, batch_id: str, work_id: str) -> sqlite3.Row:
         row = conn.execute(
-            "SELECT * FROM import_items WHERE batch_id=? AND work_id=?", (batch_id, work_id)
+            "SELECT * FROM import_items WHERE batch_id=? AND platform=? AND work_id=?",
+            (batch_id, self.platform.key, work_id),
         ).fetchone()
         if row is None:
             raise KeyError((batch_id, work_id))
@@ -420,14 +444,15 @@ class ImportBatches:
                 row = self._item(conn, batch_id, work_id)
                 if row["state"] == "pending":
                     failures = conn.execute(
-                        """INSERT INTO import_failures(work_id,count) VALUES (?,1)
-                           ON CONFLICT(work_id) DO UPDATE SET count=count+1 RETURNING count""",
-                        (work_id,),
+                        """INSERT INTO import_failures(platform,work_id,count) VALUES (?,?,1)
+                           ON CONFLICT(platform,work_id) DO UPDATE SET count=count+1
+                           RETURNING count""",
+                        (self.platform.key, work_id),
                     ).fetchone()[0]
                     conn.execute(
                         """UPDATE import_items SET state='failed',failure_no=?,failure_reason=?
-                           WHERE batch_id=? AND work_id=?""",
-                        (failures, reason, batch_id, work_id),
+                           WHERE batch_id=? AND platform=? AND work_id=?""",
+                        (failures, reason, batch_id, self.platform.key, work_id),
                     )
                 elif row["state"] != "failed":
                     raise ImportConflict("当前条目不能记为普通失败")
@@ -437,10 +462,14 @@ class ImportBatches:
     def _mark_imported(self, batch_id: str, work_id: str) -> None:
         with self.db.connect() as conn:
             conn.execute(
-                "UPDATE import_items SET state='imported' WHERE batch_id=? AND work_id=?",
-                (batch_id, work_id),
+                "UPDATE import_items SET state='imported' "
+                "WHERE batch_id=? AND platform=? AND work_id=?",
+                (batch_id, self.platform.key, work_id),
             )
-            conn.execute("DELETE FROM import_failures WHERE work_id=?", (work_id,))
+            conn.execute(
+                "DELETE FROM import_failures WHERE platform=? AND work_id=?",
+                (self.platform.key, work_id),
+            )
 
     def commit_source(
         self,
@@ -487,8 +516,8 @@ class ImportBatches:
                     recorded = dict(
                         conn.execute(
                             "SELECT name,digest FROM import_attachments "
-                            "WHERE batch_id=? AND work_id=?",
-                            (batch_id, work_id),
+                            "WHERE batch_id=? AND platform=? AND work_id=?",
+                            (batch_id, self.platform.key, work_id),
                         )
                     )
                     if manifest != recorded:
@@ -499,8 +528,8 @@ class ImportBatches:
                     if existing:
                         conn.execute(
                             """UPDATE import_items SET state='skipped',source_name=?
-                               WHERE batch_id=? AND work_id=?""",
-                            (existing, batch_id, work_id),
+                               WHERE batch_id=? AND platform=? AND work_id=?""",
+                            (existing, batch_id, self.platform.key, work_id),
                         )
                     else:
                         path = self.sources / name
@@ -517,24 +546,33 @@ class ImportBatches:
                             if target.exists():
                                 raise ImportConflict(f"附件已存在：{attachment_name}")
                         conn.executemany(
-                            "INSERT INTO import_attachments VALUES (?,?,?,?)",
+                            "INSERT INTO import_attachments "
+                            "(batch_id,platform,work_id,name,digest) "
+                            "VALUES (?,?,?,?,?)",
                             [
-                                (batch_id, work_id, attachment_name, fingerprint)
+                                (batch_id, self.platform.key, work_id, attachment_name, fingerprint)
                                 for attachment_name, fingerprint in manifest.items()
                             ],
                         )
                         conn.execute(
                             """UPDATE import_items SET state='writing',source_name=?,digest=?
-                               WHERE batch_id=? AND work_id=?""",
-                            (name, digest, batch_id, work_id),
+                               WHERE batch_id=? AND platform=? AND work_id=?""",
+                            (name, digest, batch_id, self.platform.key, work_id),
                         )
                         conn.execute(
-                            "INSERT INTO import_source_feedback VALUES (?,?,?,?,?,?)",
-                            (batch_id, work_id, no_content, review_reason, topic, candidate_topic),
+                            "INSERT INTO import_source_feedback "
+                            "(batch_id,platform,work_id,no_content,"
+                            "review_reason,topic,candidate_topic) "
+                            "VALUES (?,?,?,?,?,?,?)",
+                            (batch_id, self.platform.key, work_id, no_content, review_reason,
+                             topic, candidate_topic),
                         )
                         conn.executemany(
-                            "INSERT INTO import_source_removed VALUES (?,?,?,?)",
-                            [(batch_id, work_id, seq, text) for seq, text in enumerate(removed)],
+                            "INSERT INTO import_source_removed "
+                            "(batch_id,platform,work_id,seq,text) "
+                            "VALUES (?,?,?,?,?)",
+                            [(batch_id, self.platform.key, work_id, seq, text)
+                             for seq, text in enumerate(removed)],
                         )
             if existing is None:
                 path = self.sources / name

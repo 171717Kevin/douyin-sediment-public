@@ -357,7 +357,6 @@ class Database:
     def initialize(self) -> None:
         from .collection_store import COLLECTION_SCHEMA
         from .favorites_store import FAVORITES_SCHEMA
-        from .import_batch import IMPORT_SCHEMA
         from .tags import TAG_SCHEMA
 
         with self.connect() as conn:
@@ -381,7 +380,6 @@ class Database:
             self._check_state_schema(conn)
             schemas = (
                 SCHEMA, TAG_SCHEMA, FAVORITES_SCHEMA, COLLECTION_SCHEMA, AUTH_SESSIONS_SCHEMA,
-                IMPORT_SCHEMA,
             )
             for schema in schemas:
                 statement = ""

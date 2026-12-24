@@ -6,7 +6,7 @@ import stat
 
 import pytest
 
-from douyin_wiki.adapters.egress import HostLedger
+from douyin_wiki.adapters.egress import DOUYIN_EGRESS, HostLedger
 from douyin_wiki.adapters.egress_proxy import browser_network
 
 
@@ -75,7 +75,7 @@ async def test_proxy_records_refused_connect_hostname(monkeypatch):
 
     ledger = HostLedger()
     monkeypatch.setattr(egress, "ledger", ledger)
-    async with browser_network() as endpoint:
+    async with browser_network(DOUYIN_EGRESS) as endpoint:
         port = int(endpoint.rsplit(":", 1)[1])
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         try:
@@ -110,7 +110,7 @@ async def test_media_redirect_refusal_is_recorded(monkeypatch):
         ),
     )
     with pytest.raises(ExternalToolError):
-        async with egress.media_response("https://www.douyin.com/start", headers={}):
+        async with egress.media_response("https://www.douyin.com/start", DOUYIN_EGRESS, headers={}):
             pass
     assert ledger.snapshot()["evil.invalid"] == {"allowed": 0, "denied": 1}
 
@@ -187,7 +187,9 @@ async def test_allowed_direct_media_is_recorded_under_its_layer(monkeypatch):
             **kw,
         ),
     )
-    async with egress.media_response("https://v3.douyinvod.com/v.mp4?sig=SECRET", headers={}):
+    async with egress.media_response(
+        "https://v3.douyinvod.com/v.mp4?sig=SECRET", DOUYIN_EGRESS, headers={}
+    ):
         pass
     assert ledger.snapshot_by_layer() == {
         "v3.douyinvod.com": {"media": {"allowed": 1, "denied": 0}}

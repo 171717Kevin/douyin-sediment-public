@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from .sediment_platforms import DOUYIN, Platform
+
 ChecklistStatus = Literal["pending", "imported", "unavailable", "failed"]
 ImportOutcome = Literal["success", "no_content", "failed", "unavailable", "skipped"]
 _OUTCOME_LABELS = {
@@ -55,13 +57,17 @@ def _note(title: str) -> str:
     return f"[[{title}]]"
 
 
-def render_checklist_line(item: ChecklistItem) -> str:
-    status = {
+def _status(item: ChecklistItem, detail: str) -> str:
+    return {
         "pending": "",
         "imported": "✅ 已入库 · ",
-        "unavailable": f"⚠️ 不可用（{_text(item.detail)}）· " if item.detail else "⚠️ 不可用 · ",
-        "failed": f"❌ {_text(item.detail)} · ",
+        "unavailable": f"⚠️ 不可用（{detail}）· " if item.detail else "⚠️ 不可用 · ",
+        "failed": f"❌ {detail} · ",
     }[item.status]
+
+
+def render_checklist_line(item: ChecklistItem, *, platform: Platform = DOUYIN) -> str:
+    status = _status(item, _text(item.detail))
     markers = ("🆕 " if item.new else "") + ("🖼 " if item.image_post else "")
     title = _text(item.title[:40])
     author = _text(item.author or "未知作者")
@@ -71,11 +77,13 @@ def render_checklist_line(item: ChecklistItem) -> str:
     source = f" → {_note(item.source_title)}" if item.source_title else ""
     remark = f" // {item.remark}" if item.remark else ""
     checked = "x" if item.checked else " "
-    return f"- [{checked}] {fields} · {link}{source}{remark} ^dy{item.work_id}"
+    return f"- [{checked}] {fields} · {link}{source}{remark} ^{platform.marker}{item.work_id}"
 
 
-def render_checklist(items: list[ChecklistItem], updated_at: datetime) -> str:
-    lines = ["# 抖音待选清单"]
+def render_checklist(
+    items: list[ChecklistItem], updated_at: datetime, *, platform: Platform = DOUYIN
+) -> str:
+    lines = [f"# {platform.title}"]
     if not items:
         return "\n".join([*lines, "", "暂无收藏", ""])
     lines.extend([
@@ -83,10 +91,10 @@ def render_checklist(items: list[ChecklistItem], updated_at: datetime) -> str:
         f" · 本次新增 {sum(item.new for item in items)}"
         f" · 已勾选 {sum(item.checked for item in items)}"
         f" · 已入库 {sum(item.status == 'imported' for item in items)}",
-        "> 勾选想沉淀的，然后回 Codex 说「处理已勾选的」",
+        f"> {platform.hint}",
     ])
     lines.extend(["", f"## {inventory_group(updated_at)}（{len(items)} 条）"])
-    lines.extend(render_checklist_line(item) for item in items)
+    lines.extend(render_checklist_line(item, platform=platform) for item in items)
     return "\n".join([*lines, ""])
 
 

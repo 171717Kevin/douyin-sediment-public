@@ -98,7 +98,7 @@ async def test_failed_semantic_search_can_reload_after_scope_changes():
         await expect(page.locator("#search-capability")).to_have_text("检索已恢复")
         await page.evaluate("state.tags = []; renderLibrary();")
         await expect(page.locator("#library-results h2")).to_have_text(item["title"])
-        await page.wait_for_function("state.pendingLibraryScope === null")
+        await page.wait_for_function("() => state.pendingLibraryScope === null")
         assert attempts == 3
 
 

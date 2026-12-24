@@ -30,7 +30,7 @@ from ..errors import (
     VideoUnavailableError,
 )
 from ..models import AuthCheckResult, OCRObservation, VideoMetadata
-from .egress import install_browser_guard, media_response, permitted_url
+from .egress import DOUYIN_EGRESS, install_browser_guard, media_response, permitted_url
 from .egress_proxy import browser_network, proxy_options
 from .image_download import ImageDownloadRejected, download_image_httpx
 from .image_note import _acquire_file_lock, _release_file_lock, secure_profile_files
@@ -816,7 +816,7 @@ class YtDlpDownloader:
             ),
         }
         try:
-            async with media_response(media_url, headers=headers) as response:
+            async with media_response(media_url, DOUYIN_EGRESS, headers=headers) as response:
                 if response.status_code in {200, 206}:
                     chunk = await anext(response.aiter_bytes(chunk_size=4096), b"")
                     return f"已下载开头 {len(chunk)} 字节。"
@@ -899,7 +899,7 @@ class YtDlpDownloader:
             async with (
                 self._locked_profile(),
                 async_playwright() as playwright,
-                browser_network() as endpoint,
+                browser_network(DOUYIN_EGRESS) as endpoint,
             ):
                 from .image_note import PlaywrightImageNoteDownloader
 
@@ -912,7 +912,7 @@ class YtDlpDownloader:
                     service_workers="block",
                     **proxy_options(endpoint),
                 )
-                await install_browser_guard(context)
+                await install_browser_guard(context, DOUYIN_EGRESS)
                 try:
                     page = (
                         context.pages[0] if context.pages else await context.new_page()
@@ -1262,7 +1262,7 @@ class YtDlpDownloader:
         staged = target.with_suffix(".part")
         try:
             async with media_response(
-                url, headers={"Referer": "https://www.douyin.com/"}
+                url, DOUYIN_EGRESS, headers={"Referer": "https://www.douyin.com/"}
             ) as response:
                 content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
                 if response.status_code != 200 or not (
@@ -1284,7 +1284,7 @@ class YtDlpDownloader:
     async def download(self, url: str, video_id: str, target_dir: Path) -> VideoMetadata:
         target_dir.mkdir(parents=True, exist_ok=True)
 
-        if not permitted_url(url):
+        if not permitted_url(url, DOUYIN_EGRESS):
             raise ExternalToolError("拒绝访问未审核的作品地址")
         outcome = await self._capture_cdn_outcome(url)
         cdn_result = outcome.media

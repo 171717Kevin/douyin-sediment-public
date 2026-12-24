@@ -36,6 +36,7 @@ def _isolate_douyin_browser(request, tmp_path_factory, monkeypatch):
         return
     profile = tmp_path_factory.mktemp("browser-profile") / "profile"
     monkeypatch.setenv("DOUYIN_WIKI_BROWSER_PROFILE", str(profile))
+    monkeypatch.setenv("DOUYIN_SEDIMENT_XHS_PROFILE", str(profile.parent / "xhs"))
     if request.node.get_closest_marker("local_browser_profile"):
         yield
         return

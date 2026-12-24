@@ -4,6 +4,8 @@ import logging
 
 import pytest
 
+from douyin_wiki.adapters.egress import DOUYIN_EGRESS
+
 
 async def test_signed_media_urls_never_reach_the_logs(monkeypatch, caplog):
     import httpx
@@ -23,7 +25,7 @@ async def test_signed_media_urls_never_reach_the_logs(monkeypatch, caplog):
     )
     caplog.set_level(logging.DEBUG)
     async with egress.media_response(
-        "https://v3.douyinvod.com/v.mp4?signature=SYNTHETIC_TOKEN", headers={}
+        "https://v3.douyinvod.com/v.mp4?signature=SYNTHETIC_TOKEN", DOUYIN_EGRESS, headers={}
     ):
         pass
     assert "SYNTHETIC_TOKEN" not in caplog.text
@@ -456,7 +458,7 @@ async def test_browser_guard_leaves_http_requests_to_chromium():
     from douyin_wiki.adapters.egress import install_browser_guard
 
     context = AsyncMock()
-    await install_browser_guard(context)
+    await install_browser_guard(context, DOUYIN_EGRESS)
     context.route.assert_not_awaited()
     websocket = AsyncMock()
     await context.route_web_socket.await_args.args[1](websocket)
@@ -469,8 +471,8 @@ def test_proxy_still_enforces_domains_for_every_browser_connection():
     options = proxy_options("http://127.0.0.1:1")
     assert "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" in options["args"]
     assert options["proxy"]["bypass"] == "<-loopback>"
-    assert connect_host(b"CONNECT tracker.example:443 HTTP/1.1") is None
-    assert connect_host(b"CONNECT www.douyin.com:443 HTTP/1.1") == "www.douyin.com"
+    assert connect_host(b"CONNECT tracker.example:443 HTTP/1.1", DOUYIN_EGRESS) is None
+    assert connect_host(b"CONNECT www.douyin.com:443 HTTP/1.1", DOUYIN_EGRESS) == "www.douyin.com"
 
 
 def test_state_database_is_private_to_the_user(tmp_path):

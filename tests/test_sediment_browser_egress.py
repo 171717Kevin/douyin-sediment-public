@@ -3,7 +3,7 @@
 import pytest
 
 from douyin_wiki.adapters import egress
-from douyin_wiki.adapters.egress import HostLedger, install_browser_guard
+from douyin_wiki.adapters.egress import DOUYIN_EGRESS, HostLedger, install_browser_guard
 from douyin_wiki.adapters.egress_proxy import browser_network, proxy_options
 
 
@@ -22,13 +22,13 @@ async def test_unrouted_chromium_cannot_reach_other_hosts(tmp_path, monkeypatch,
 
     ledger = HostLedger()
     monkeypatch.setattr(egress, "ledger", ledger)
-    async with async_playwright() as playwright, browser_network() as endpoint:
+    async with async_playwright() as playwright, browser_network(DOUYIN_EGRESS) as endpoint:
         context = await playwright.chromium.launch_persistent_context(
             str(tmp_path / "profile"), headless=True, service_workers="block",
             **proxy_options(endpoint),
         )
         try:
-            await install_browser_guard(context)
+            await install_browser_guard(context, DOUYIN_EGRESS)
             page = await context.new_page()
             try:
                 response = await page.goto(url, timeout=15_000)

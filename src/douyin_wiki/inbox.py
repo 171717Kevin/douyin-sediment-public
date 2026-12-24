@@ -7,6 +7,8 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
+from errno import ELOOP
+from functools import cache
 from pathlib import Path
 from stat import S_ISREG
 
@@ -16,9 +18,9 @@ from .inbox_render import (
     render_checklist,
     render_checklist_line,
 )
+from .sediment_platforms import DOUYIN, Platform
 
 _TASK = re.compile(r"^\s*- \[([ xX])\] ")
-_BLOCK = re.compile(r"(?<!\\)(?<=\s)\^dy([0-9]+)(?=\s|$)")
 # Only headings the tool writes: "2026-11-24 清点" groups and legacy "2026-11" months.
 _GROUP = re.compile(r"^## (\d{4}-\d{2}-\d{2} 清点|\d{4}-(?:0[1-9]|1[0-2]))（\d+ 条）$")
 _LINK = re.compile(r"\[▶\]\((?:<[^>]*>|[^)]*)\)")
@@ -31,7 +33,17 @@ class ChecklistConflict(ValueError):
     """The checklist needs attention before it can be safely used."""
 
 
-def _rows(lines: list[str]) -> dict[int, tuple[str, bool]]:
+@cache
+def _block(platform: Platform) -> re.Pattern[str]:
+    return re.compile(rf"(?<=\s)\^{re.escape(platform.marker)}({platform.id_pattern})(?=\s|$)")
+
+
+@cache
+def _work_id(platform: Platform) -> re.Pattern[str]:
+    return re.compile(platform.id_pattern)
+
+
+def _rows(lines: list[str], platform: Platform) -> dict[int, tuple[str, bool]]:
     rows = {}
     seen = set()
     for index, line in enumerate(lines):
@@ -41,7 +53,7 @@ def _rows(lines: list[str]) -> dict[int, tuple[str, bool]]:
         tail = _LINK.split(line, maxsplit=1)
         if len(tail) == 1 and " // " in line:
             tail = [line.split(" // ", 1)[0]]
-        markers = list(_BLOCK.finditer(tail[-1]))
+        markers = list(_block(platform).finditer(tail[-1]))
         rest = tail[-1][markers[0].end() :].strip() if markers else ""
         if len(markers) != 1 or (rest and not rest.startswith("//")):
             raise ChecklistConflict(f"清单第 {index + 1} 行的作品 ID 标记无效")
@@ -53,23 +65,42 @@ def _rows(lines: list[str]) -> dict[int, tuple[str, bool]]:
     return rows
 
 
-def parse_selection(text: str) -> list[str]:
+def parse_selection(text: str, *, platform: Platform = DOUYIN) -> list[str]:
     """Return checked work IDs in checklist order, rejecting ambiguous rows."""
-    return [work_id for work_id, checked in _rows(text.splitlines()).values() if checked]
+    return [work_id for work_id, checked in _rows(text.splitlines(), platform).values() if checked]
 
 
-def _merge(text: str, items: list[ChecklistItem], updated_at: datetime) -> str:
+def _summary(
+    updated_at: datetime, total: int, added: int, checked: int, imported: int,
+    *, read_count: int | None = None,
+) -> str:
+    read = f" · 本次读到 {read_count} 条" if read_count is not None else ""
+    return (
+        f"> 更新于 {updated_at:%Y-%m-%d %H:%M} · 共 {total} 条{read}"
+        f" · 本次新增 {added} · 已勾选 {checked} · 已入库 {imported}"
+    )
+
+
+def _merge(
+    text: str, items: list[ChecklistItem], updated_at: datetime, platform: Platform,
+    *,
+    render_line: Callable[[ChecklistItem], str] | None = None,
+    render_header: Callable[[list[str], str, int], list[str]] | None = None,
+    read_count: int | None = None,
+) -> str:
     lines = text.splitlines()
-    rows = _rows(lines)
+    rows = _rows(lines, platform)
     existing = {work_id for work_id, _ in rows.values()}
     new = {}
     for item in items:
-        if not re.fullmatch(r"[0-9]+", item.work_id):
+        if not _work_id(platform).fullmatch(item.work_id):
             raise ChecklistConflict("收藏数据中有无效的作品 ID")
         if item.work_id not in existing:
             new.setdefault(item.work_id, replace(item, new=True))
-    if not rows and (not text or lines == ["# 抖音待选清单", "", "暂无收藏"]):
-        return render_checklist(list(new.values()), updated_at)
+    if render_header is None and not rows and (
+        not text or lines == [f"# {platform.title}", "", "暂无收藏"]
+    ):
+        return render_checklist(list(new.values()), updated_at, platform=platform)
 
     prefix = []
     groups: dict[str, list[str]] = {}
@@ -98,23 +129,33 @@ def _merge(text: str, items: list[ChecklistItem], updated_at: datetime) -> str:
         )
         while insert_at and not section[insert_at - 1]:
             insert_at -= 1
-        section.insert(insert_at, render_checklist_line(item))
+        rendered = (
+            render_line(item) if render_line else render_checklist_line(item, platform=platform)
+        )
+        section.insert(insert_at, rendered)
 
     checked_count = sum(checked for _, checked in rows.values())
     checked_count += sum(item.checked for item in new.values())
     imported_count = sum(bool(_IMPORTED.match(_TASK.sub("", lines[i], count=1))) for i in rows)
     imported_count += sum(item.status == "imported" for item in new.values())
-    summary = (
-        f"> 更新于 {updated_at:%Y-%m-%d %H:%M} · 共 {len(rows) + len(new)} 条"
-        f" · 本次新增 {len(new)} · 已勾选 {checked_count}"
-        f" · 已入库 {imported_count}"
+    total = len(rows) + len(new)
+    summary = _summary(
+        updated_at, total, len(new), checked_count, imported_count, read_count=read_count
     )
-    for index, line in enumerate(prefix):
-        if line.startswith("> 更新于 "):
-            prefix[index] = summary
-            break
+    if render_header:
+        prefix = render_header(prefix, summary, total)
+    else:
+        for index, line in enumerate(prefix):
+            if line.startswith("> 更新于 "):
+                prefix[index] = summary
+                break
     output = prefix
     for name, section in groups.items():
+        if (
+            read_count == 0 and not total and name.endswith(" 清点")
+            and not any(line.strip() for line in section)
+        ):
+            continue
         while output and not output[-1]:
             output.pop()
         count = sum(bool(_TASK.match(line)) for line in section)
@@ -132,19 +173,29 @@ def _read_snapshot(path: Path) -> tuple[int, int, bytes] | None:
 
 
 def refresh_checklist(
-    path: Path, items: list[ChecklistItem], updated_at: datetime, *, lock_path: Path
+    path: Path, items: list[ChecklistItem], updated_at: datetime, *, lock_path: Path,
+    platform: Platform = DOUYIN,
 ) -> None:
     """Merge fresh inventory under a tool lock and recheck before replacement."""
-    update_checklist(path, lambda text: _merge(text, items, updated_at), lock_path=lock_path)
+    update_checklist(
+        path, lambda text: _merge(text, items, updated_at, platform), lock_path=lock_path
+    )
 
 
 def update_checklist(
     path: Path, transform: Callable[[str], str], *, lock_path: Path, existing_only: bool = False
 ) -> None:
-    if not existing_only:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a") as lock:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+    try:
+        fd = os.open(lock_path, flags, 0o600)
+    except OSError as exc:
+        if exc.errno == ELOOP:
+            raise ChecklistConflict("清单锁文件不能是软链接") from exc
+        raise
+    with os.fdopen(fd, "a") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        if not existing_only:
+            path.parent.mkdir(parents=True, exist_ok=True)
         for _ in range(_REFRESH_RETRIES):
             try:
                 mode = path.lstat().st_mode
@@ -174,13 +225,13 @@ def update_checklist(
     raise ChecklistConflict("清单在更新期间持续变化，请稍后重新更新")
 
 
-def checklist_rows(text: str) -> dict[str, str]:
+def checklist_rows(text: str, *, platform: Platform = DOUYIN) -> dict[str, str]:
     """Read the exact original row for each work ID."""
     lines = text.splitlines()
-    return {work_id: lines[index] for index, (work_id, _) in _rows(lines).items()}
+    return {work_id: lines[index] for index, (work_id, _) in _rows(lines, platform).items()}
 
 
-def row_remark(row: str) -> str:
+def row_remark(row: str, *, platform: Platform = DOUYIN) -> str:
     """The user's ``// 备注`` on one checklist row, without the ID marker.
 
     Only text after the ``[▶](...)`` link counts, so a ``//`` inside the title is not a remark.
@@ -190,7 +241,7 @@ def row_remark(row: str) -> str:
     match = re.search(r"(?:^|\s)//(.*)$", tail)
     if match is None:
         return ""
-    return _BLOCK.sub("", match[1]).strip()
+    return _block(platform).sub("", match[1]).strip()
 
 
 def is_unavailable_row(row: str) -> bool:
@@ -198,11 +249,12 @@ def is_unavailable_row(row: str) -> bool:
 
 
 def apply_import_status(
-    text: str, work_id: str, *, source: str = "", failures: int = 0, unavailable: bool = False
+    text: str, work_id: str, *, source: str = "", failures: int = 0, unavailable: bool = False,
+    platform: Platform = DOUYIN,
 ) -> str:
     """Apply a status to the latest row while retaining the user's text."""
     lines = text.splitlines(keepends=True)
-    for index, (row_id, _) in _rows(text.splitlines()).items():
+    for index, (row_id, _) in _rows(text.splitlines(), platform).items():
         if row_id != work_id:
             continue
         line = lines[index]
@@ -212,7 +264,7 @@ def apply_import_status(
             break
         if source and ("[[" + source + "]]") not in line:
             link = _LINK.search(line)
-            marker = _BLOCK.search(line)
+            marker = _block(platform).search(line)
             if link or marker:
                 end = link.end() if link else marker.start() - 1
                 line = line[:end] + f" → [[{source}]]" + line[end:]
@@ -230,13 +282,13 @@ def apply_import_status(
             status = "⚠️ 不可用 · "
         lines[index] = prefix + markers[0] + status + body
         break
-    return _update_status_counts("".join(lines))
+    return _update_status_counts("".join(lines), platform)
 
 
-def _update_status_counts(output: str) -> str:
-    rows = checklist_rows(output)
+def _update_status_counts(output: str, platform: Platform) -> str:
+    rows = checklist_rows(output, platform=platform)
     imported = sum(bool(_IMPORTED.match(_TASK.sub("", row, count=1))) for row in rows.values())
-    checked = len(parse_selection(output))
+    checked = len(parse_selection(output, platform=platform))
     return re.sub(
         r"^(> 更新于 .*? · 已勾选 )\d+ · 已入库 \d+",
         rf"\g<1>{checked} · 已入库 {imported}",
@@ -246,11 +298,13 @@ def _update_status_counts(output: str) -> str:
     )
 
 
-def restore_imported_rows(text: str, sources: dict[str, str]) -> str:
+def restore_imported_rows(
+    text: str, sources: dict[str, str], *, platform: Platform = DOUYIN
+) -> str:
     """Remove the import annotations without restoring a stale row snapshot."""
     lines = text.splitlines(keepends=True)
     seen = set()
-    for index, (work_id, _) in _rows(text.splitlines()).items():
+    for index, (work_id, _) in _rows(text.splitlines(), platform).items():
         if work_id not in sources:
             continue
         seen.add(work_id)
@@ -259,7 +313,7 @@ def restore_imported_rows(text: str, sources: dict[str, str]) -> str:
         assert task is not None
         body = line[task.end() :]
         link = _LINK.search(body)
-        marker = _BLOCK.search(body)
+        marker = _block(platform).search(body)
         annotation = f" → [[{sources[work_id]}]]"
         if _IMPORTED.match(body):
             position = link.end() if link else body.find(annotation)
@@ -272,4 +326,4 @@ def restore_imported_rows(text: str, sources: dict[str, str]) -> str:
         lines[index] = task[0][: task.start(1)] + "x] " + body
     if seen != sources.keys():
         raise ChecklistConflict("撤销所需的清单条目已被移除")
-    return _update_status_counts("".join(lines))
+    return _update_status_counts("".join(lines), platform)
