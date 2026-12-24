@@ -1,6 +1,6 @@
 [project]
 name = "douyin-wiki"
-version = "0.3.0"
+version = "0.4.0"
 description = "抖库：面向 AI Agent 的本地抖音知识库"
 readme = "README.md"
 license = "MIT"

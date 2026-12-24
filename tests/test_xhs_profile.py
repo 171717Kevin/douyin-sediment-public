@@ -1,3 +1,5 @@
+import fcntl
+from stat import S_IMODE
 from types import SimpleNamespace
 
 import pytest
@@ -83,3 +85,36 @@ def test_unowned(check, linked):
         with pytest.raises(profile.ProfileError, match="目录里已有别的数据"):
             action(path)
         assert data.exists()
+
+
+@pytest.mark.parametrize("blocking", [True, False])
+def test_files_are_private_after_use(tmp_path, blocking):
+    path = tmp_path / "xhs"
+    profile.prepare_profile(path)
+    with pytest.raises(RuntimeError), profile.profile_lock(path, blocking=blocking):
+        folder = path / "Default"
+        folder.mkdir(mode=0o755)
+        file = folder / "data"
+        file.write_text("x")
+        file.chmod(0o644)
+        raise RuntimeError
+    assert (S_IMODE(folder.stat().st_mode), S_IMODE(file.stat().st_mode)) == (0o700, 0o600)
+    with profile.profile_lock(path, blocking=False):
+        pass
+
+
+def test_failed_tightening_still_releases_the_lock(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "xhs"
+    profile.prepare_profile(path)
+
+    def fail(*args):
+        # 收紧期间锁还没交还，别的浏览器打不开这个目录。
+        with pytest.raises(BlockingIOError), (tmp_path / "xhs.lock").open() as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        raise OSError("SYNTHETIC")
+
+    monkeypatch.setattr(profile, "secure_profile_files", fail)
+    for _ in range(2):
+        with profile.profile_lock(path, blocking=False):
+            pass
+    assert "OSError" in caplog.text and "SYNTHETIC" not in caplog.text

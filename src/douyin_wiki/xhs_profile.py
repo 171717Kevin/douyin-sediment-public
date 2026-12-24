@@ -1,17 +1,19 @@
 """小红书专用浏览器目录的校验、初始化与清理。"""
 
 import fcntl
+import logging
 import os
 import shutil
 import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from .adapters.image_note import _acquire_file_lock, _release_file_lock
+from .adapters.image_note import _acquire_file_lock, _release_file_lock, secure_profile_files
 from .config import AppConfig
 from .sediment_guard import _same_or_inside, check_outside_protected, protected_vaults
 from .sediment_platforms import XIAOHONGSHU
 
+_LOG = logging.getLogger(__name__)
 _MARKER = ".douyin-sediment-xhs-profile"
 UNOWNED = "目录里已有别的数据"
 
@@ -74,7 +76,14 @@ def profile_lock(path: Path, *, blocking: bool = True):
         _check_links(path)
         yield
     finally:
-        _release_file_lock(handle)
+        try:
+            # Chromium 会按默认权限新建部分文件，浏览器关闭后统一收紧。
+            secure_profile_files(path, _MARKER)
+        except OSError as exc:
+            # 目录本身仍是 700；这里抛出会打断浏览器关闭，锁也交不回去。
+            _LOG.warning("小红书专用目录权限没能收紧：%s", type(exc).__name__)
+        finally:
+            _release_file_lock(handle)
 
 
 def profile_ready(path: Path) -> bool:

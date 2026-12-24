@@ -368,9 +368,9 @@ def _dom_text_metadata(
     return title, post_text, author, published_at
 
 
-def secure_profile_files(profile: Path) -> None:
+def secure_profile_files(profile: Path, marker_name: str = ".douyin-sediment-profile") -> None:
     """Restrict an owned profile after Chromium has closed its files."""
-    marker = profile / ".douyin-sediment-profile"
+    marker = profile / marker_name
     if profile.is_symlink() or marker.is_symlink() or not marker.is_file():
         return
     for root, _, files in os.walk(profile, followlinks=False):
