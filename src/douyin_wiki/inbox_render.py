@@ -114,7 +114,8 @@ def _source_detail(result: ImportResult) -> str:
 
 
 def render_batch_report(
-    batch_id: str, finished_at: datetime, machine_duration: str, results: list[ImportResult]
+    batch_id: str, finished_at: datetime, machine_duration: str, results: list[ImportResult],
+    platform: Platform = DOUYIN,
 ) -> str:
     totals = [
         f"{label} {sum(result.outcome == outcome for result in results)}"
@@ -123,7 +124,7 @@ def render_batch_report(
         or any(result.outcome == outcome for result in results)
     ]
     lines = [
-        f"# 抖音批次报告 {batch_id}",
+        f"# {platform.label}批次报告 {batch_id}",
         f"> {finished_at:%m-%d %H:%M} · 共 {len(results)} 条："
         + " · ".join(totals)
         + f" · 机器耗时 {_text(machine_duration)}",

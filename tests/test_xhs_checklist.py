@@ -18,7 +18,7 @@ from douyin_wiki.xhs_checklist import (
 
 NOW = datetime.fromtimestamp(0, UTC)
 TITLE = "# 小红书待选清单\n"
-HINT = "> 勾选想沉淀的。小红书的处理在 v0.4.1 提供，现在可以先勾选。\n"
+HINT = "> 勾选想沉淀的，然后回 Codex 说「处理已勾选的小红书」\n"
 EMPTY = TITLE + "\n暂无收藏\n"
 WARN = "> [!warning] ⏳ 还没读完\n"
 RESUME = "> 对 Codex 说「继续刷新小红书清单」接着读。已勾选的不受影响。\n"

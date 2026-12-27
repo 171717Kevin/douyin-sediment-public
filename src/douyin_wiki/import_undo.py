@@ -10,7 +10,7 @@ from errno import EEXIST, ENOTEMPTY
 from pathlib import Path
 
 from .import_batch import ImportBatches, ImportConflict, _digest, _publish_file
-from .inbox import ChecklistConflict, restore_imported_rows, update_checklist
+from .inbox import ChecklistConflict, restore_imported_rows, row_title, update_checklist
 from .inbox_render import ImportResult, render_batch_report
 
 
@@ -70,7 +70,7 @@ class ImportUndo:
         trash_name = (
             journal["trash_name"]
             if journal
-            else (f"撤销抖音批次 {batch_id} {datetime.now():%Y-%m-%d}")
+            else (f"撤销{self.batches.platform.label}批次 {batch_id} {datetime.now():%Y-%m-%d}")
         )
         trash = self.batches.vault / ".trash" / trash_name
         files = {self.batches.sources / row["source_name"]: row["digest"] for row in rows}
@@ -81,7 +81,11 @@ class ImportUndo:
             if work_id not in imported_ids:
                 continue
             name = Path(attachment["name"])
-            if not re.fullmatch(r"[0-9]+", work_id) or len(name.parts) != 1 or name.name == "..":
+            if (
+                not re.fullmatch(self.batches.platform.id_pattern, work_id)
+                or len(name.parts) != 1
+                or name.name == ".."
+            ):
                 raise UndoConflict("附件记录路径无效")
             folder = self.batches.sources / "附件" / work_id
             attachment_dirs.add(folder)
@@ -148,7 +152,9 @@ class ImportUndo:
         return tuple(retained)
 
     def _annotate_report(self, batch_id: str, trash: Path) -> None:
-        report = self.batches.checklist.parent / f"抖音批次报告 {batch_id}.md"
+        report = (
+            self.batches.checklist.parent / f"{self.batches.platform.label}批次报告 {batch_id}.md"
+        )
         self.batches.verify_path(report)
         date = trash.name.rsplit(" ", 1)[-1]
         relative_trash = trash.relative_to(self.batches.vault).as_posix()
@@ -199,9 +205,7 @@ class ImportUndo:
                     _move(source, target)
             retained = self._clean_attachment_dirs(attachment_dirs)
             self._annotate_report(batch_id, preview.trash)
-            update_checklist(
-                self.batches.checklist, restore, lock_path=self.batches.checklist_lock
-            )
+            update_checklist(self.batches.checklist, restore, lock_path=self.batches.checklist_lock)
             with self.batches.db.connect() as conn:
                 conn.execute(
                     "UPDATE import_items SET state='undone',synced=1 "
@@ -214,13 +218,6 @@ class ImportUndo:
             return UndoResult(
                 preview.trash, already_undone=False, retained_attachment_dirs=retained
             )
-
-
-# Checkbox, then the markers and status that render_checklist_line puts before the title.
-_ROW_PREFIX = re.compile(
-    r"^\s*- \[[ xX]\] (?:🆕 )?(?:🖼 )?"
-    r"(?:✅ 已入库 · |⚠️ 不可用(?:（[^）]*）)? ?· |❌ [^·]*· )?"
-)
 
 
 def write_batch_report(
@@ -251,8 +248,7 @@ def write_batch_report(
             raise ImportConflict("批次尚未结束")
         results = []
         for row in rows:
-            title = _ROW_PREFIX.sub("", row["original_row"])
-            title = title.split(" · ", 1)[0] or row["work_id"]
+            title = row_title(row["original_row"], batches.platform) or row["work_id"]
             if row["state"] in {"imported", "undone"}:
                 details = feedback.get(row["work_id"])
                 result = ImportResult(
@@ -271,9 +267,11 @@ def write_batch_report(
             else:
                 result = ImportResult(title, "failed", row["failure_reason"] or "处理失败")
             results.append(result)
-        report = batches.checklist.parent / f"抖音批次报告 {batch_id}.md"
+        report = batches.checklist.parent / f"{batches.platform.label}批次报告 {batch_id}.md"
         batches.verify_path(report)
         if not report.is_file():
-            content = render_batch_report(batch_id, finished_at, machine_duration, results)
+            content = render_batch_report(
+                batch_id, finished_at, machine_duration, results, batches.platform
+            )
             _publish_file(report, content.encode("utf-8"), keep_existing=True)
         return report

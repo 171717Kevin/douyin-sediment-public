@@ -56,7 +56,7 @@ def test_xiaohongshu_checklist(tmp_path):
     now = datetime.now()
     text = render_checklist([item], now, platform=XIAOHONGSHU)
     assert text.startswith("# 小红书待选清单\n")
-    assert "> 勾选想沉淀的。小红书的处理在 v0.4.1 提供，现在可以先勾选。\n" in text
+    assert "> 勾选想沉淀的，然后回 Codex 说「处理已勾选的小红书」\n" in text
     assert text.endswith(f" ^xhs{item.work_id}\n")
     assert parse_selection(text, platform=XIAOHONGSHU) == [item.work_id]
     row = checklist_rows(text, platform=XIAOHONGSHU)[item.work_id]
