@@ -119,21 +119,29 @@ def _follows_refusal(runtime, batch_id, work_id) -> bool:
     return checked is None or checked[0] != f"{batch_id}:{work_id}"
 
 
+async def _finish(runtime, task) -> dict | None:
+    """等后台任务做完并取走结果或错误；等待被取消时留给下次调用取。"""
+    await asyncio.wait([task])
+    if runtime.xhs_task is task:
+        runtime.xhs_task = None
+    return task.result()
+
+
 async def prepare(runtime, batch, path) -> dict | None:
     """文字备好时返回 None，否则返回要并入批次状态的字段。
 
     客户端等不及而取消调用时，已经打开的网页和下载继续做完，下次调用直接接上，
     不会再访问一次网站。
     """
-    while (task := runtime.xhs_task) is not None and not task.done():
-        await asyncio.wait([task])
+    while (task := runtime.xhs_task) is not None:
+        await _finish(runtime, task)
     if path.is_file():
         return None
     current = runtime.xhs_batches.get_import_batch(batch.id)
     if current.pause_reason or current.pending != batch.pending:
         return {}
     runtime.xhs_task = asyncio.create_task(_prepare(runtime, batch, path))
-    return await asyncio.shield(runtime.xhs_task)
+    return await _finish(runtime, runtime.xhs_task)
 
 
 async def _prepare(runtime, batch, path) -> dict | None:

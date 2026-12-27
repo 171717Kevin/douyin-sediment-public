@@ -295,6 +295,37 @@ async def test_cancelled_call_keeps_working_and_opens_once(session, monkeypatch)
     browser.assert_called_once()
 
 
+async def test_error_after_cancelled_call_reaches_next_call(session, monkeypatch):
+    from douyin_wiki import xhs_import
+
+    _, browser = session
+    batch = await start(session, "video")
+    entered, release = asyncio.Event(), asyncio.Event()
+    prepare_note = xhs_import.prepare_note
+
+    async def broken(*args, **kwargs):
+        await prepare_note(*args, **kwargs)
+        entered.set()
+        await release.wait()
+        raise OSError("合成的写入失败")
+
+    monkeypatch.setattr(xhs_import, "prepare_note", broken)
+    call = asyncio.create_task(mcp.get_import_context(batch))
+    await entered.wait()
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    release.set()
+    await asyncio.sleep(0.05)
+    with pytest.raises(OSError, match="合成的写入失败"):
+        await mcp.get_import_context(batch)
+    browser.assert_called_once()
+
+    # 错误只报告一次，之后可以正常重试。
+    monkeypatch.setattr(xhs_import, "prepare_note", prepare_note)
+    assert (await mcp.get_import_context(batch))["work_id"] == ID
+
+
 async def test_unavailable_streak_survives_restart(session):
     _, browser = session
     batch = await start(session, "unavailable", "unavailable", "unavailable", count=3)

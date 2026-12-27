@@ -38,6 +38,18 @@ _SNAPSHOT = """() => {
     const visible = el => !!el && el.getClientRects().length > 0 &&
         getComputedStyle(el).visibility !== 'hidden';
     const find = selector => [...document.querySelectorAll(selector)].find(visible);
+    // 别人写的正文和标题里也可能出现这些词，不能当成网站的提示。
+    const written = '#noteContainer, .note-item';
+    const warning = /安全验证|安全限制|IP存在风险/;
+    const warns = el => {
+        if (!el || el.matches(written)) return false;
+        const passthrough = getComputedStyle(el).display === 'contents';
+        if (!passthrough && !el.querySelector(written))
+            return el.getClientRects().length > 0 && warning.test(el.innerText);
+        return [...el.childNodes].some(node => node.nodeType === 3
+            ? (passthrough || visible(el)) && warning.test(node.data)
+            : node.nodeType === 1 && warns(node));
+    };
     const unwrap = value => value?._value ?? value;
     const user = unwrap(window.__INITIAL_STATE__?.user);
     const info = unwrap(user?.userInfo);
@@ -55,10 +67,7 @@ _SNAPSHOT = """() => {
         active_subtab: unwrap(user?.activeSubTab)?.query ?? null,
         current_page_user_id: unwrap(user?.currentPageUserId) ?? null,
         verification_visible: !!find('.verify-slider, .captcha-slider, #captcha') ||
-            [...document.querySelectorAll('body, body *')].some(el => visible(el) &&
-                // 别人写的正文和标题里也可能出现这些词，不能当成网站的提示。
-                !el.closest('#noteContainer, .note-item') && [...el.childNodes].some(node =>
-                    node.nodeType === 3 && /安全验证|安全限制|IP存在风险/.test(node.data))),
+            warns(document.body),
         login_modal_visible: !!find('.login-container, .login-modal, .login-box, ' +
             '.xhs-login-modal.reds-modal-open')
     };

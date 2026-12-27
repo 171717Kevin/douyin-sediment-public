@@ -214,3 +214,13 @@ async def test_note_text_is_not_a_verification_page(offline_page):
     assert await seen(f"<main>{text}</main>")
     assert await seen("安全验证")
     assert await seen(f"<div id='noteContainer'>正文</div><div role='dialog'>{text}</div>")
+    split = "安全<span>验证</span>"
+    note = "<div id='noteContainer'>正文</div>"
+    assert await seen(f"<p>{split}</p>")
+    assert await seen(f"<main>{note}<div style='display:contents'><p>{split}</p></div></main>")
+    assert not await seen(f"<div id='noteContainer'>{split}</div>")
+    assert not await seen(f"<main>{note}<p style='display:none'>{split}</p></main>")
+    assert not await seen(f"<main>{note}<p style='visibility:hidden'>{split}</p></main>")
+    assert not await seen("<p>账号安全</p><p>验证码登录</p>")
+    shown = f"<p style='visibility:visible'>{split}</p>"
+    assert await seen(f"<div style='visibility:hidden'>{shown}</div>")
