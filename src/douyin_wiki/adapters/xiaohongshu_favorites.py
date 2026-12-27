@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
@@ -348,4 +348,5 @@ def read_first_page(html: str, user_id: str) -> CollectPage | Rejection | None:
     if not rendered:
         return None
     page = _collect(rendered, "", cursor, more)
+    page = replace(page, skipped=page.skipped + len(rows) - len(rendered))
     return page if page.notes else Rejection.DATA

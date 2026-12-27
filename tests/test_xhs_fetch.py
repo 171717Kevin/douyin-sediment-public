@@ -178,3 +178,54 @@ def test_changed_account_during_visit(job):
     with pytest.raises(XhsPaused, match="account"):
         run()
     assert inv.read_pause(db).reason == inv.StopReason.ACCOUNT_CHANGED
+
+
+def _snap(*, guest=False, button=False):
+    from douyin_wiki.adapters.xiaohongshu_favorites import PageSnapshot
+
+    state = {"user": {"userInfo": {"userId": OWNER}}}
+    return PageSnapshot("", state, button, None, None, guest=guest)
+
+
+@pytest.mark.parametrize("flags", [{"guest": True}, {"button": True}])
+def test_logged_out_after_load(job, flags):
+    db, browser, opts, run = job
+    opts["download"] = Mock()
+    browser.drain.side_effect = [[], [_snap(**flags)], [_snap(**flags)], []]
+    with pytest.raises(XhsPaused, match="login"):
+        run()
+    assert inv.read_pause(db).reason == inv.StopReason.EXPIRED
+    opts["download"].assert_not_called()
+
+
+def test_login_button_during_render_is_not_logout(job):
+    db, browser, opts, run = job
+    browser.drain.side_effect = [[], [_snap(button=True)], [_snap()], []]
+    run()
+    assert inv.read_pause(db) is None
+
+
+@pytest.mark.parametrize("status", [0, 500, 503])
+def test_server_error_is_not_unavailable(job, status):
+    db, browser, opts, run = job
+    browser.open_note.return_value = NotePage(status, TOKEN, html(None))
+    with pytest.raises(XhsPaused, match="browser"):
+        run()
+    assert inv.read_pause(db) is None
+
+
+def test_unavailable_reason_reaches_report(job):
+    db, browser, opts, run = job
+    browser.open_note.return_value = NotePage(200, TOKEN, html(None))
+    with pytest.raises(VideoUnavailableError) as exc:
+        run()
+    assert exc.value.details["user_reason"] == "笔记已删除、设为私密或不可访问"
+    with db.connect() as conn:
+        conn.execute("UPDATE xhs_tokens SET token=''")
+        conn.execute(
+            "INSERT INTO xhs_runs(started_at,outcome,stop_reason) VALUES (?, 'complete', 'end')",
+            (stamp(1),),
+        )
+    with pytest.raises(VideoUnavailableError) as exc:
+        run()
+    assert exc.value.details["user_reason"] == "收藏页里已经找不到"

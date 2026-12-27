@@ -252,7 +252,12 @@ def save_source(batches: ImportBatches, batch_id: str, source: SourceNote) -> Pa
     )
 
 
-def _name_taken(batches: ImportBatches, name: str) -> bool:
+def _name_taken(batches: ImportBatches, conn: sqlite3.Connection, name: str) -> bool:
+    # 写到一半中断的笔记还没有文件，但恢复时会沿用记录里的名字。
+    if conn.execute(
+        "SELECT 1 FROM import_items WHERE state='writing' AND source_name=?", (name,)
+    ).fetchone():
+        return True
     for platform in PLATFORMS.values():
         path = batches.vault / platform.sources / name
         batches.verify_path(path)
@@ -368,9 +373,9 @@ def commit_source(
                         (existing, batch_id, batches.platform.key, work_id),
                     )
                 else:
-                    if _name_taken(batches, name):
+                    if _name_taken(batches, conn, name):
                         name = f"{Path(name).stem}-{work_id}.md"
-                        if _name_taken(batches, name):
+                        if _name_taken(batches, conn, name):
                             raise ImportConflict(f"来源文件名冲突：{name}")
                     for attachment_name in manifest:
                         target = folder / attachment_name

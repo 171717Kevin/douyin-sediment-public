@@ -246,7 +246,7 @@ def row_remark(row: str, *, platform: Platform = DOUYIN) -> str:
 @cache
 def _prefix(platform: Platform) -> re.Pattern[str]:
     icon = r"(?:🖼|🎬) " if platform.key == "xiaohongshu" else "🖼 "
-    status = r"✅ 已入库 · |⚠️ 不可用(?:（[^）]*）)? ?· |❌ [^·]*· "
+    status = r"✅ 已入库 · |⚠️ 不可用(?:（[^）]*）)? ?· |❌ 失败 [0-9]+ 次[^·]*· "
     # 清点可能把状态写在图标前，导入统一写在图标后。
     after = rf"(?(icon)|(?P<after>{icon})?)" if platform.key == "xiaohongshu" else ""
     return re.compile(

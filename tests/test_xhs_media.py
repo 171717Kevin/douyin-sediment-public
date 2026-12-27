@@ -76,3 +76,18 @@ async def test_limits(calls, monkeypatch, tmp_path, limit):
                 [urls] * (51 if limit == "count" else 2), tmp_path, sleep=AsyncMock()
             )
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("status", [401, 403, 406])
+async def test_refused_media_does_not_try_other_addresses(monkeypatch, tmp_path, status):
+    seen = []
+
+    @asynccontextmanager
+    async def response(url, policy, *, headers):
+        seen.append(url)
+        yield httpx.Response(status)
+
+    monkeypatch.setattr(media, "media_response", response)
+    with pytest.raises(ExternalToolError) as exc:
+        await media.download_images([[URL, URL + "2"], [URL + "3"]], tmp_path, sleep=AsyncMock())
+    assert len(seen) == 1 and exc.value.details["refused"] is True
