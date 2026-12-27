@@ -22,6 +22,7 @@ class ImagePage:
     total: int
     text: str
     uncertain: bool = False
+    removed: bool = False
 
 
 def literal_markdown(text: str) -> str:
@@ -93,7 +94,9 @@ def render_xhs_source(
     review_reason = _inline(review_reason)
     if is_video and not transcript.strip():
         review_reason = review_reason or "无可核对的口播内容"
-    if not is_video and not body.strip() and not any(page.text.strip() for page in pages):
+    if not is_video and not body.strip() and not any(
+        page.text.strip() or page.removed for page in pages
+    ):
         review_reason = review_reason or "图片没有识别出文字，也没有正文"
     metadata = _source_yaml(
         XIAOHONGSHU.label,
@@ -156,7 +159,9 @@ def render_xhs_source(
         lines.extend(["", "## 图片文字"])
         for page in pages:
             lines.extend(["", f"### 第 {page.index} 张 / 共 {page.total} 张", ""])
-            if not page.text.strip():
+            if page.removed:
+                lines.append("（只有界面文字或水印，已删除）")
+            elif not page.text.strip():
                 lines.append("（没有识别出文字，待复核）")
             else:
                 if page.uncertain:

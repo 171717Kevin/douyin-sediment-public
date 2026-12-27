@@ -1,4 +1,4 @@
-"""小红书收藏清点的 MCP 返回值和只读清单统计。"""
+"""小红书收藏清点的 MCP 返回值。"""
 
 import asyncio
 import logging
@@ -11,7 +11,7 @@ from . import xhs_profile
 from .adapters import xiaohongshu_browser
 from .adapters.egress import XIAOHONGSHU_EGRESS
 from .config import load_config
-from .inbox import checklist_rows, parse_selection
+from .inbox import checklist_rows
 from .sediment_platforms import XIAOHONGSHU
 from .xhs_inventory import StopReason, open_xhs_state, read_pause
 from .xhs_refresh import RefreshResult, Status, refresh_xhs
@@ -77,13 +77,13 @@ _MESSAGES = {
     "verification_saved": "，已读到的 {n} 条已保存",
     "account_changed": (
         "清点中途换了小红书账号，已暂停。{saved}请换回原来的账号登录，"
-        "然后说「继续刷新小红书清单」。v0.4.0 不支持换绑。"
+        "然后说「继续刷新小红书清单」。目前不支持换绑。"
     ),
     "account_changed_saved": "换号前读到的 {n} 条已保存，换号之后的内容没有写入。",
     "account_mismatch": (
         "现在登录的小红书账号和之前绑定的不是同一个，我没有改动清单。"
         "请换回原账号登录；如果要换账号，"
-        "需要先另外处理（v0.4.0 不支持换绑）。"
+        "需要先另外处理（目前不支持换绑）。"
     ),
     "page_unconfirmed": (
         "没能确认打开的是你本人的收藏页，可能是小红书网页改版了。清单保持原样，没有改动。"
@@ -102,10 +102,6 @@ def _text(path: Path) -> str:
         return path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return ""
-
-
-def checked_count(vault: Path) -> int:
-    return len(parse_selection(_text(vault / XIAOHONGSHU.checklist), platform=XIAOHONGSHU))
 
 
 def _response(result: RefreshResult, total: int) -> dict:
@@ -219,16 +215,3 @@ async def refresh_xiaohongshu_favorites() -> dict:
 async def continue_xiaohongshu_refresh() -> dict:
     """仅在用户明确说「继续刷新小红书清单」时调用。不要自己重试。把返回的 message 原样转告用户。"""
     return await _run_refresh(resume=True)
-
-
-def with_checked_count(result: dict, checked: int) -> dict:
-    result["xiaohongshu_checked"] = checked
-    if checked:
-        result["xiaohongshu_message"] = (
-            f"本批只处理抖音，共 {len(result['pending'])} 条。"
-            f"你勾选的 {checked} 条小红书会保留勾选，"
-            "小红书的处理在 v0.4.1 提供。"
-        )
-        # Codex 会改写没有要求原样转告的字段。
-        result["next_step"] = "把 xiaohongshu_message 原样转告用户。"
-    return result

@@ -32,7 +32,7 @@ UNCHANGED = "> 清单保持上次的样子，没有删除或改动任何条目�
 FAILED = "> [!danger] ❌ 这次没有读成：页面结构可能已变化\n" + UNCHANGED
 MISMATCH = (
     "> [!danger] 当前登录的不是之前绑定的账号\n"
-    "> 清单没有改动。请换回原账号登录；v0.4.0 不支持换绑。\n"
+    "> 清单没有改动。请换回原账号登录；目前不支持换绑。\n"
 )
 
 
@@ -279,3 +279,13 @@ def test_truncate_before_escaping():
     line = _render_line(replace(A, title="字" * 39 + "#尾"))
     assert line == ROW.replace("标题", "字" * 39 + r"\#")
     assert checklist_rows(line, platform=XIAOHONGSHU) == {A.work_id: line}
+
+
+def test_replace_legacy_header(tmp_path):
+    path = tmp_path / "list.md"
+    old = XIAOHONGSHU.old_hints[0]
+    path.write_text(TITLE + MISMATCH.replace("目前", "v0.4.0 ") + f"> {old}\n自写 {old}\n")
+    write(path, K.COMPLETE, [A])
+    text = path.read_text()
+    assert HINT in text and text.count(old) == 1 and f"自写 {old}" in text
+    assert "v0.4.0" not in text

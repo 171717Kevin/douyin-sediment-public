@@ -14,7 +14,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from douyin_wiki import sediment_mcp as mcp
-from douyin_wiki import xhs_mcp, xhs_profile, xhs_refresh
+from douyin_wiki import xhs_profile, xhs_refresh
 from douyin_wiki.adapters import xiaohongshu_browser
 from douyin_wiki.sediment_platforms import XIAOHONGSHU
 from douyin_wiki.xhs_inventory import StopReason as R
@@ -95,7 +95,7 @@ CASES = [
         (
             "清点中途换了小红书账号，已暂停。换号前读到的 2 条已保存，"
             "换号之后的内容没有写入。请换回原来的账号登录，"
-            "然后说「继续刷新小红书清单」。v0.4.0 不支持换绑。"
+            "然后说「继续刷新小红书清单」。目前不支持换绑。"
         ),
     ),
     (
@@ -105,7 +105,7 @@ CASES = [
         (
             "现在登录的小红书账号和之前绑定的不是同一个，我没有改动清单。"
             "请换回原账号登录；如果要换账号，"
-            "需要先另外处理（v0.4.0 不支持换绑）。"
+            "需要先另外处理（目前不支持换绑）。"
         ),
     ),
     (
@@ -206,7 +206,7 @@ def test_messages(runtime, monkeypatch, status, stop, reason, message):
             "清点中途换了小红书账号",
             (
                 "清点中途换了小红书账号，已暂停。请换回原来的账号登录，"
-                "然后说「继续刷新小红书清单」。v0.4.0 不支持换绑。"
+                "然后说「继续刷新小红书清单」。目前不支持换绑。"
             ),
         ),
     ],
@@ -295,7 +295,7 @@ async def test_errors(runtime, monkeypatch, caplog, fault):
 
     monkeypatch.setattr(xhs_mcp, "refresh_xhs", run)
     if fault == "db":
-        (runtime.root / "xiaohongshu").touch()
+        (runtime.root / "xiaohongshu" / "xhs-state.sqlite3").mkdir()
     elif fault == "limit":
         monkeypatch.setenv(mcp.INVENTORY_LIMIT_ENV, "2001")
     elif fault == "write":
@@ -453,4 +453,6 @@ def test_fake_seed_survives_refresh(tmp_path):
     path = tmp_path / XIAOHONGSHU.checklist
     update = XhsChecklistUpdate(UpdateKind.COMPLETE, [], 0)
     write_xhs_checklist(path, update, datetime(2000, 1, 2).astimezone(), lock_path=tmp_path / "l")
-    assert xhs_mcp.checked_count(tmp_path) == 2
+    from douyin_wiki.inbox import parse_selection
+
+    assert len(parse_selection(path.read_text(), platform=XIAOHONGSHU)) == 2
