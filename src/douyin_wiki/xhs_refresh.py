@@ -3,7 +3,6 @@
 import fcntl
 import logging
 import os
-import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -27,7 +26,13 @@ from .adapters.xiaohongshu_favorites import (
     own_user_id,
     read_collect_page,
 )
-from .inbox import ChecklistConflict, checklist_rows, parse_selection
+from .inbox import (
+    ChecklistConflict,
+    checklist_rows,
+    is_imported_row,
+    is_unavailable_row,
+    parse_selection,
+)
 from .sediment_platforms import XIAOHONGSHU
 from .xhs_checklist import FailureReason, UpdateKind, XhsChecklistUpdate, write_xhs_checklist
 from .xhs_inventory import (
@@ -186,12 +191,6 @@ def refresh_xhs(
         return RefreshResult(Status.BUSY)
 
 
-def _finished_row(row: str) -> bool:
-    return bool(re.match(
-        r"^\s*- \[[xX]\] (?:🆕 )?(?:[🎬🖼] )?(?:✅ 已入库 ·|⚠️ 不可用(?:（| ·))", row
-    ))
-
-
 def wanted_notes(db, path: Path) -> frozenset[str]:
     try:
         if path.is_symlink():
@@ -204,7 +203,11 @@ def wanted_notes(db, path: Path) -> frozenset[str]:
     except (OSError, UnicodeError, ChecklistConflict):
         _LOG.warning("小红书清单读取失败")
         return frozenset()
-    wanted = {key for key in selected if not _finished_row(rows[key])}
+    wanted = {
+        key for key in selected
+        if not is_imported_row(rows[key], XIAOHONGSHU)
+        and not is_unavailable_row(rows[key], XIAOHONGSHU)
+    }
     if wanted:
         with db.connect() as conn:
             wanted.difference_update(
