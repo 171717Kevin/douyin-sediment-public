@@ -201,3 +201,16 @@ def test_open_note_navigation_error_hides_url():
         assert "SYNTHETIC" not in repr(exc.value)
     finally:
         driver.close()
+
+
+async def test_note_text_is_not_a_verification_page(offline_page):
+    async def seen(html):
+        await offline_page.set_content(html)
+        return (await offline_page.evaluate(browser._SNAPSHOT))["verification_visible"]
+
+    text = "<p>遇到安全验证怎么办</p>"
+    assert not await seen(f"<div id='noteContainer'>{text}</div>")
+    assert not await seen(f"<section class='note-item'>{text}</section>")
+    assert await seen(f"<main>{text}</main>")
+    assert await seen("安全验证")
+    assert await seen(f"<div id='noteContainer'>正文</div><div role='dialog'>{text}</div>")

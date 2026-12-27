@@ -155,3 +155,27 @@ def test_run_with_unread_items_is_no_proof_of_removal(tmp_path):
         inv.save_run(db, "bound", run, start, end)
         assert run.outcome() == "complete"
         assert inv.complete_run_since(db, before) is (skipped == 0)
+
+
+def test_duplicate_row_keeps_the_token():
+    from douyin_wiki.adapters.xiaohongshu_favorites import _collect
+
+    def row(token):
+        return {"note_id": "a" * 24, "display_title": "题", "type": "video", "xsec_token": token}
+
+    for tokens in (["", "SYNTHETIC_TOKEN"], ["SYNTHETIC_TOKEN", ""]):
+        page = _collect([row(t) for t in tokens], "", "", False)
+        assert [n.xsec_token for n in page.notes] == ["SYNTHETIC_TOKEN"]
+
+
+@pytest.mark.parametrize("title", ["⚠️ 不可用 ", "✅ 已入库", "❌ 失败 2 次以后"])
+def test_title_cannot_pose_as_status(title):
+    from douyin_wiki.adapters.xiaohongshu_favorites import XhsNote, to_checklist_item
+    from douyin_wiki.inbox import is_imported_row, is_unavailable_row, row_title
+    from douyin_wiki.inbox_render import render_checklist_line
+    from douyin_wiki.sediment_platforms import XIAOHONGSHU
+
+    item = to_checklist_item(XhsNote("a" * 24, title, "作者", True, "", ""))
+    line = render_checklist_line(item, platform=XIAOHONGSHU)
+    assert not is_imported_row(line, XIAOHONGSHU) and not is_unavailable_row(line, XIAOHONGSHU)
+    assert title.strip() in row_title(line, XIAOHONGSHU)

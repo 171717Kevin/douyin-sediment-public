@@ -206,3 +206,15 @@ def test_name_reserved_by_unfinished_write_of_other_platform(tmp_path, monkeypat
     dy_path = commit(dy, dy_batch, other)
     assert dy_path.name == f"来源-{other}.md"
     assert commit(x, batch).name == "来源.md"
+
+
+def test_long_name_with_id_fits_file_system(tmp_path):
+    x = service(tmp_path)
+    name = "作" * 40 + "-" + "题" * 40 + ".md"
+    for platform in (DOUYIN, XIAOHONGSHU):
+        folder = tmp_path / "vault" / platform.sources
+        folder.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "vault" / DOUYIN.sources / name).write_text("已有")
+    batch = start(x)
+    path = x.commit_source(batch, ID, name, f'---\nvideo_id: "{ID}"\n---\n')
+    assert path.name.endswith(f"题-{ID}.md") and len(path.name.encode()) <= 255

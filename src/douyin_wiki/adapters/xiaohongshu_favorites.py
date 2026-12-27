@@ -243,15 +243,19 @@ def _collect(rows: list, requested: str, cursor: str, more: bool) -> CollectPage
         note = _note(row)
         if note is None:
             skipped += 1
-        else:
-            notes.setdefault(note.note_id, note)
+        elif note.xsec_token or note.note_id not in notes:
+            notes[note.note_id] = note
     return CollectPage(requested, cursor, more, tuple(notes.values()), skipped)
 
 
 def to_checklist_item(note: XhsNote) -> ChecklistItem:
+    title = note.title
+    # 清单的状态和标题写在同一行，标题开头不能和状态一样。
+    if re.match(r"\s*(?:✅ 已入库|⚠️ 不可用|❌ 失败)", title):
+        title = f"标题：{title.strip()}"
     return ChecklistItem(
         work_id=note.note_id,
-        title=note.title,
+        title=title,
         author=note.author,
         url=f"https://www.xiaohongshu.com/explore/{note.note_id}",
         media_label=note.media_label,

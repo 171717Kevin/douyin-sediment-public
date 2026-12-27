@@ -1,6 +1,7 @@
+import asyncio
 import json
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -24,9 +25,8 @@ def session(configured, tmp_path, monkeypatch):  # noqa: F811
     def change(*notes, scenario="complete", **options):
         file.write_text(json.dumps(dict(scenario=scenario, notes=notes, **options)))
 
-    with fake.offline():
-        browser = Mock(side_effect=fake.open_browser)
-        monkeypatch.setattr(xiaohongshu_browser, "open_browser", browser)
+    browser = Mock(side_effect=fake.open_browser)
+    with fake.offline(), patch.object(xiaohongshu_browser, "open_browser", browser):
         yield change, browser
 
 
@@ -125,7 +125,6 @@ async def test_roundtrip(session, name, caplog):
         ("account", "account"),
         ("page_changed", "page_changed"),
         ("browser", "browser"),
-        ("busy", "busy"),
         ("expired_link", "link_expired"),
         ("unavailable", "unavailable_streak"),
         ("profile", "login"),
@@ -142,14 +141,8 @@ async def test_pause(session, name, reason, monkeypatch, caplog):
         assert (await mcp.get_import_context(batch))["pending"] == [fake.key(1)]
         assert "不可用" in checklist.read_text()
     before = checklist.read_bytes()
-    if name == "busy":
-        with _media_workspace(
-            _workspace_root(runtime.root / "media", runtime.batches.vault), "video-"
-        ):
-            paused = await mcp.get_import_context(batch)
-    else:
-        monkeypatch.setattr(xhs_profile, "profile_ready", lambda path: name != "profile")
-        paused = await mcp.get_import_context(batch)
+    monkeypatch.setattr(xhs_profile, "profile_ready", lambda path: name != "profile")
+    paused = await mcp.get_import_context(batch)
     assert paused["pause_reason"] == reason and "不要重试" in paused["next_step"]
     assert checklist.read_bytes() == before and b"[x]" in before
     with runtime.batches.db.connect() as conn:
@@ -252,3 +245,94 @@ async def test_two_refused_downloads_pause_the_batch(session, monkeypatch):
     assert first["pause_reason"] is None and len(first["pending"]) == 1
     second = await mcp.get_import_context(batch)
     assert second["pause_reason"] == "unavailable_streak" and len(second["pending"]) == 1
+
+
+@pytest.mark.parametrize("lock", ["media", "operation"])
+async def test_busy_does_not_stop_the_running_session(session, lock):
+    from douyin_wiki.xhs_refresh import operation_lock
+
+    _, browser = session
+    batch = await start(session, "video")
+    runtime = mcp._runtime()
+    held = (
+        _media_workspace(_workspace_root(runtime.root / "media", runtime.batches.vault), "video-")
+        if lock == "media"
+        else operation_lock(runtime.root)
+    )
+    with held:
+        busy = await mcp.get_import_context(batch)
+        assert busy["pause_reason"] == "busy" and "正在使用" in busy["pause_message"]
+        assert "不要重试" in busy["next_step"]
+    browser.assert_not_called()
+    assert mcp.get_import_batch(batch)["pause_reason"] is None
+    assert (await mcp.get_import_context(batch))["work_id"] == ID
+
+
+async def test_cancelled_call_keeps_working_and_opens_once(session, monkeypatch):
+    from douyin_wiki import xhs_import
+
+    _, browser = session
+    batch = await start(session, "video")
+    entered, release = asyncio.Event(), asyncio.Event()
+    prepare_note = xhs_import.prepare_note
+
+    async def slow(*args, **kwargs):
+        note = await prepare_note(*args, **kwargs)
+        entered.set()
+        await release.wait()
+        return note
+
+    monkeypatch.setattr(xhs_import, "prepare_note", slow)
+    call = asyncio.create_task(mcp.get_import_context(batch))
+    await entered.wait()
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    again = asyncio.create_task(mcp.get_import_context(batch))
+    await asyncio.sleep(0)
+    release.set()
+    assert (await again)["work_id"] == ID
+    browser.assert_called_once()
+
+
+async def test_unavailable_streak_survives_restart(session):
+    _, browser = session
+    batch = await start(session, "unavailable", "unavailable", "unavailable", count=3)
+    await mcp.get_import_context(batch)
+    mcp._runtime.cache_clear()
+    assert (await mcp.get_import_context(batch))["pause_reason"] == "unavailable_streak"
+    await mcp.resume_import_batch(batch)
+    result = await mcp.get_import_context(batch)
+    assert result["pause_reason"] is None and result["pending"] == [fake.key(2)]
+    assert (await mcp.get_import_context(batch))["pause_reason"] == "unavailable_streak"
+
+
+async def test_ordinary_failure_breaks_the_streak(session, monkeypatch):
+    from douyin_wiki import xhs_import
+    from douyin_wiki.errors import ExternalToolError, VideoUnavailableError
+
+    errors = iter([VideoUnavailableError("x"), ExternalToolError("x"), VideoUnavailableError("x")])
+
+    async def fail(*args, **kwargs):
+        raise next(errors)
+
+    batch = await start(session, "video", "video", "video", count=3)
+    monkeypatch.setattr(xhs_import, "prepare_note", fail)
+    for _ in range(3):
+        result = await mcp.get_import_context(batch)
+    assert result["pause_reason"] is None and not result["pending"]
+
+
+async def test_resume_keeps_a_newer_account_pause(session):
+    from douyin_wiki.xhs_inventory import StopReason, XhsPause, write_pause
+
+    _, browser = session
+    batch = await start(session, "login")
+    assert (await mcp.get_import_context(batch))["pause_reason"] == "login"
+    db = open_xhs_state(mcp._runtime().root)
+    with db.connect() as conn:
+        write_pause(conn, XhsPause(StopReason.RATE_LIMIT, "2026-01-01T00:00:00+00:00", None))
+    browser.reset_mock()
+    await mcp.resume_import_batch(batch)
+    assert (await mcp.get_import_context(batch))["pause_reason"] == "rate_limit"
+    browser.assert_not_called()

@@ -374,7 +374,10 @@ def commit_source(
                     )
                 else:
                     if _name_taken(batches, conn, name):
-                        name = f"{Path(name).stem}-{work_id}.md"
+                        # 文件名最长 255 字节，先给作品 ID 留出位置。
+                        room = 255 - len(f"-{work_id}.md")
+                        stem = Path(name).stem.encode()[:room].decode(errors="ignore")
+                        name = f"{stem}-{work_id}.md"
                         if _name_taken(batches, conn, name):
                             raise ImportConflict(f"来源文件名冲突：{name}")
                     for attachment_name in manifest:

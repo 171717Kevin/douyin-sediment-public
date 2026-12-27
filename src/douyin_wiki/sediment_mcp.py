@@ -119,7 +119,7 @@ class Runtime:
         self.upgrade_notice = self.batches.upgrade_notice
         self.undo = ImportUndo(self.batches)
         self.xhs_undo = ImportUndo(self.xhs_batches)
-        self.xhs_unavailable = False
+        self.xhs_task: asyncio.Task | None = None
         self._gate = asyncio.Lock()
         self._next_fetch = 0.0
 
@@ -258,12 +258,10 @@ async def get_import_context(batch_id: str) -> dict:
             return _finish_status(runtime, batch_id)
         work_id = batch.pending[0]
         path = runtime.evidence_path(batch_id, work_id)
-        if (
-            batches is runtime.xhs_batches
-            and not path.is_file()
-            and not await xhs_import.prepare(runtime, batch, path)
-        ):
-            return _finish_status(runtime, batch_id)
+        if batches is runtime.xhs_batches and not path.is_file():
+            stopped = await xhs_import.prepare(runtime, batch, path)
+            if stopped is not None:
+                return _finish_status(runtime, batch_id) | stopped
         remaining = runtime._next_fetch - time.monotonic()
         if batches is runtime.batches and remaining > 0 and not path.is_file():
             await asyncio.sleep(remaining)
@@ -343,9 +341,9 @@ async def resume_import_batch(batch_id: str) -> dict:
     async with runtime._gate:
         batches = runtime.batches_for(batch_id)
         if batches is runtime.xhs_batches:
-            xhs_import.resume(runtime, batch_id)
-        else:
-            batches.resume_batch(batch_id)
+            stopped = xhs_import.resume(runtime, batch_id)
+            return _finish_status(runtime, batch_id) | stopped
+        batches.resume_batch(batch_id)
         return _finish_status(runtime, batch_id)
 
 

@@ -29,8 +29,9 @@ from .xhs_inventory import (
 )
 from .xhs_refresh import OperationBusy, _signal, operation_lock
 
+GONE = "收藏页里已经找不到"
 _LOG = logging.getLogger(__name__)
-_REASONS = {
+PAUSE_REASONS = {
     StopReason.VERIFICATION: "captcha",
     StopReason.PERMISSION: "captcha",
     StopReason.RATE_LIMIT: "rate_limit",
@@ -59,7 +60,7 @@ def _now(clock):
 def _pause(db, bound, signal, clock) -> NoReturn:
     with db.connect() as conn:
         write_pause(conn, XhsPause(signal, _now(clock).isoformat(), bound))
-    raise XhsPaused(_REASONS[signal]) from None
+    raise XhsPaused(PAUSE_REASONS[signal]) from None
 
 
 def _unavailable(reason):
@@ -74,7 +75,7 @@ def _token(db, note_id, clock):
     elif row[0]:
         return row
     elif complete_run_since(db, row[1]):
-        raise _unavailable("收藏页里已经找不到")
+        raise _unavailable(GONE)
     raise XhsPaused("link_expired")
 
 
@@ -173,7 +174,7 @@ def fetch_note[T](
         with operation_lock(state_root):
             db = open_xhs_state(state_root)
             if previous := read_pause(db):
-                raise XhsPaused(_REASONS[previous.reason])
+                raise XhsPaused(PAUSE_REASONS[previous.reason])
             token, fetched_at = _token(db, note_id, clock)
             with db.connect() as conn:
                 bound = _bound_account(conn)
