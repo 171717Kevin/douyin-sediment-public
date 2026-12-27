@@ -1,5 +1,6 @@
 import asyncio
 import gc
+import json
 import logging
 
 import pytest
@@ -111,3 +112,92 @@ async def test_rednote_login_modal(offline_page, variant):
         "#modal", "el => el.className = 'reds-modal reds-modal-open'"
     )
     assert not await seen()
+
+
+async def test_old_page_cannot_supply_first_page(offline_page):
+    from douyin_wiki.adapters import xiaohongshu_favorites as fav
+
+    page = offline_page
+    user = "a" * 24
+    target = fav.favorites_url(user)
+    old = "https://www.rednote.com/explore"
+    api = f"https://webapi.rednote.com/api/sns/web/v2/note/collect/page?user_id={user}"
+    driver = browser.XhsBrowser()
+    driver._page = page
+    page.on("request", driver._request)
+    page.on("response", driver._response)
+    page.on("framenavigated", driver._frame)
+
+    async def serve(route):
+        if route.request.url == old:
+            return await route.fulfill(body="<main>old</main>", content_type="text/html")
+        if route.request.url == target:
+            await asyncio.sleep(0.4)
+            user_state = {
+                "userInfo": {"userId": user}, "currentPageUserId": user,
+                "activeTab": {"query": "fav", "index": 0}, "activeSubTab": {"query": "note"},
+                "notes": [[{"noteId": "b" * 24, "ssrRendered": True}]],
+                "noteQueries": [{"cursor": "", "hasMore": False}],
+            }
+            data = json.dumps({"user": user_state})
+            return await route.fulfill(
+                body=f"<script>window.__INITIAL_STATE__={data}</script>", content_type="text/html"
+            )
+        if route.request.url.endswith(api):
+            return await route.fulfill(
+                headers={"Access-Control-Allow-Origin": "*"},
+                json={"success": True, "data": {"notes": [], "cursor": "", "has_more": False}}
+            )
+        await route.abort()
+
+    try:
+        await page.context.route("**/*", serve)
+        await driver._navigate(old)
+        await page.evaluate("""([url, api]) => setTimeout(() => {
+            history.pushState({}, '', url);
+            fetch(api);
+        }, 80)""", [target, api])
+        navigation = await driver._navigate(target)
+        await driver._settle()
+        pages = [
+            fav.read_collect_page(event, user_id=user, navigation=navigation,
+                                  api_hosts=frozenset({"webapi.rednote.com"}))
+            for event in driver._take() if isinstance(event, fav.ObservedResponse)
+        ]
+        assert [len(p.notes) for p in pages if isinstance(p, fav.CollectPage)] == [1]
+    finally:
+        driver.close()
+
+
+def test_open_note_response_and_blank_failure():
+    from unittest.mock import AsyncMock, Mock
+
+    driver = browser.XhsBrowser()
+    url = "https://www.rednote.com/explore/" + "b" * 24 + "?xsec_token=SYNTHETIC_TOKEN"
+    response = Mock(status=410, url=url, text=AsyncMock(return_value="SYNTHETIC_SIG"))
+    driver._page = Mock(goto=AsyncMock(side_effect=[None, response, None, response, OSError()]))
+    try:
+        page = driver.open_note(url)
+        assert (page.status, page.final_url, page.html) == (410, url, "SYNTHETIC_SIG")
+        assert "SYNTHETIC" not in repr(page)
+        response.text.side_effect = OSError()
+        assert driver.open_note(url).html == ""
+        with pytest.raises(OSError):
+            driver.navigate(url)
+        assert driver._navigation == 2 and driver._target_url is None and driver._active == 0
+    finally:
+        driver.close()
+
+
+def test_open_note_navigation_error_hides_url():
+    from unittest.mock import AsyncMock, Mock
+
+    driver = browser.XhsBrowser()
+    url = "https://www.rednote.com/explore/" + "b" * 24 + "?xsec_token=SYNTHETIC_TOKEN"
+    driver._page = Mock(goto=AsyncMock(side_effect=[None, RuntimeError(url)]))
+    try:
+        with pytest.raises(RuntimeError) as exc:
+            driver.open_note(url)
+        assert "SYNTHETIC" not in repr(exc.value)
+    finally:
+        driver.close()

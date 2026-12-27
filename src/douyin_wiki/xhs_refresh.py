@@ -3,6 +3,7 @@
 import fcntl
 import logging
 import os
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -26,6 +27,8 @@ from .adapters.xiaohongshu_favorites import (
     own_user_id,
     read_collect_page,
 )
+from .inbox import ChecklistConflict, checklist_rows, parse_selection
+from .sediment_platforms import XIAOHONGSHU
 from .xhs_checklist import FailureReason, UpdateKind, XhsChecklistUpdate, write_xhs_checklist
 from .xhs_inventory import (
     StopReason,
@@ -183,6 +186,33 @@ def refresh_xhs(
         return RefreshResult(Status.BUSY)
 
 
+def _finished_row(row: str) -> bool:
+    return bool(re.match(
+        r"^\s*- \[[xX]\] (?:🆕 )?(?:[🎬🖼] )?(?:✅ 已入库 ·|⚠️ 不可用(?:（| ·))", row
+    ))
+
+
+def wanted_notes(db, path: Path) -> frozenset[str]:
+    try:
+        if path.is_symlink():
+            return frozenset()
+        text = path.read_text(encoding="utf-8")
+        selected = parse_selection(text, platform=XIAOHONGSHU)
+        rows = checklist_rows(text, platform=XIAOHONGSHU)
+    except FileNotFoundError:
+        return frozenset()
+    except (OSError, UnicodeError, ChecklistConflict):
+        _LOG.warning("小红书清单读取失败")
+        return frozenset()
+    wanted = {key for key in selected if not _finished_row(rows[key])}
+    if wanted:
+        with db.connect() as conn:
+            wanted.difference_update(
+                row[0] for row in conn.execute("SELECT note_id FROM xhs_tokens WHERE token<>''")
+            )
+    return frozenset(wanted)
+
+
 def _refresh(
     state_root: Path,
     checklist_path: Path,
@@ -203,7 +233,7 @@ def _refresh(
         )
 
     started = clock()
-    run = XhsRun(*run_start(db), limit)
+    run = XhsRun(*run_start(db), limit, wanted=wanted_notes(db, checklist_path))
     user = None
     early_logout = False
     navigation = None
@@ -216,6 +246,8 @@ def _refresh(
 
     def process(event: Event) -> None:
         nonlocal user, own, confirmed, failure, early_logout, missing_first
+        if isinstance(event, PageSnapshot) and event.final_url == "about:blank":
+            return
         signal = _signal(event, api_hosts, user)
         # 页面渲染途中可能短暂出现登录按钮或访客状态，确认收藏页之后再出现才算掉线。
         lost = isinstance(event, PageSnapshot) and (event.login_button_visible or event.guest)

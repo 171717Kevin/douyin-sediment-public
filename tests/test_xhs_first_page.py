@@ -164,6 +164,8 @@ def test_document_filter_and_queue(setup):  # noqa: F811
         return response
 
     async def goto(url, **kwargs):
+        if url == "about:blank":
+            return await original(url, **kwargs)
         denied.extend(
             [
                 emit(EXPLORE),
@@ -266,6 +268,8 @@ def test_old_page_address_change_during_navigation(setup, mode):  # noqa: F811
     api = "https://api.invalid" + COLLECT + "?user_id=" + USER
 
     async def goto(url, **kwargs):
+        if url == "about:blank":
+            return move(url)
         move("https://www.rednote.com/")  # 旧页面的脚本在新页面就位前改了自己的地址
         respond(api, "xhr", json=AsyncMock(return_value={}))
         if mode == "redirected":
