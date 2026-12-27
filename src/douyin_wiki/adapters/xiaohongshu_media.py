@@ -22,6 +22,10 @@ class _TooLarge(ExternalToolError):
     pass
 
 
+class _Refused(ExternalToolError):
+    """服务器拒绝访问，换备用地址等于继续试探。"""
+
+
 class _Download:
     def __init__(self, directory, sleep):
         self.directory = directory
@@ -38,7 +42,7 @@ class _Download:
                 url = "https://" + url[7:]
             try:
                 return await self._attempt(url, index)
-            except _TooLarge:
+            except (_TooLarge, _Refused):
                 raise
             except (httpx.HTTPError, httpx.InvalidURL, ValueError, ExternalToolError):
                 _LOG.warning("小红书媒体候选下载失败")
@@ -49,6 +53,8 @@ class _Download:
         created = None
         try:
             async with media_response(url, XIAOHONGSHU_EGRESS, headers={}) as response:
+                if response.status_code in (401, 403, 406):
+                    raise _Refused("媒体服务器拒绝访问", details={"refused": True})
                 if response.status_code != 200:
                     raise ExternalToolError("媒体响应状态异常")
                 mime = response.headers.get("content-type", "").partition(";")[0].strip().lower()

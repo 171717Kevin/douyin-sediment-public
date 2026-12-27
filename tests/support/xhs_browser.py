@@ -99,5 +99,3 @@ def setup(tmp_path, monkeypatch):
         listeners=listeners,
         page=page,
     )
-
-

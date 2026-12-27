@@ -175,6 +175,7 @@ class XhsRun:
         self._new_count = 0
         self._notes: dict[str, XhsNote] = {}
         self.stop: StopReason | None = None
+        self.skipped = 0
 
     @property
     def notes(self) -> list[XhsNote]:
@@ -188,6 +189,7 @@ class XhsRun:
             return
 
         self._requested.add(page.requested_cursor)
+        self.skipped += page.skipped
         self._idle = 0
         self._expected = page.next_cursor
         for note in page.notes:
@@ -309,10 +311,13 @@ def save_run(
             "UPDATE xhs_tokens SET fetched_at=? WHERE note_id=? AND token=''",
             ((finished_at, n.note_id) for n in notes if not n.xsec_token),
         )
+        # 有条目没认出来时，仍算读到末尾，但不能用来证明某条收藏已经消失。
+        skipped_end = run.stop is StopReason.END and run.skipped
+        stop_reason = "end_skipped" if skipped_end else run.stop.value
         conn.execute(
             """INSERT INTO xhs_runs (started_at, finished_at, outcome, stop_reason, read_count)
                VALUES (?, ?, ?, ?, ?)""",
-            (started_at, finished_at, run.outcome(), run.stop.value, len(notes)),
+            (started_at, finished_at, run.outcome(), stop_reason, len(notes)),
         )
         if run.paused:
             write_pause(conn, XhsPause(run.stop, finished_at, account_key))
@@ -360,7 +365,10 @@ def expire_tokens(db: Database, note_ids, *, not_after: str, now: str) -> None:
 def complete_run_since(db: Database, when: str) -> bool:
     cutoff = datetime.fromisoformat(when)
     with db.connect() as conn:
-        runs = conn.execute("SELECT started_at FROM xhs_runs WHERE outcome='complete'")
+        runs = conn.execute(
+            "SELECT started_at FROM xhs_runs "
+            "WHERE outcome='complete' AND stop_reason IS NOT 'end_skipped'"
+        )
         return any(datetime.fromisoformat(row[0]) > cutoff for row in runs)
 
 

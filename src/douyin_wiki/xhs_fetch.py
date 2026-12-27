@@ -62,6 +62,10 @@ def _pause(db, bound, signal, clock) -> NoReturn:
     raise XhsPaused(_REASONS[signal]) from None
 
 
+def _unavailable(reason):
+    return VideoUnavailableError(reason, details={"user_reason": reason})
+
+
 def _token(db, note_id, clock):
     row = note_token(db, note_id)
     if row is None:
@@ -70,7 +74,7 @@ def _token(db, note_id, clock):
     elif row[0]:
         return row
     elif complete_run_since(db, row[1]):
-        raise VideoUnavailableError("收藏页里已经找不到")
+        raise _unavailable("收藏页里已经找不到")
     raise XhsPaused("link_expired")
 
 
@@ -82,15 +86,16 @@ def _visit(db, bound, url, browser_factory, api_hosts, clock, sleep, before_open
         raise XhsPaused("browser") from None
 
     signal = user = page = None
-    failed = False
+    failed = logged_out = False
 
     def check():
-        nonlocal signal, user
+        nonlocal signal, user, logged_out
         for event in browser.drain():
             found = _signal(event, api_hosts, user)
             signal = signal or found
             if isinstance(event, PageSnapshot):
                 user = user or own_user_id(event)
+                logged_out = event.login_button_visible or event.guest
 
     try:
         before_open()
@@ -101,6 +106,11 @@ def _visit(db, bound, url, browser_factory, api_hosts, clock, sleep, before_open
         check()
         if not signal:
             sleep(2)
+            browser.snapshot()
+            check()
+        if logged_out and not signal:
+            # 渲染途中可能短暂出现登录按钮，再看一次仍是访客才算掉线。
+            sleep(3)
             browser.snapshot()
             check()
     except ImportPreparationStopped:
@@ -115,6 +125,8 @@ def _visit(db, bound, url, browser_factory, api_hosts, clock, sleep, before_open
             except Exception:
                 failed = True
                 _LOG.warning("小红书浏览器收尾失败")
+    if logged_out:
+        signal = signal or StopReason.EXPIRED
     if signal:
         _pause(db, bound, signal, clock)
     if failed or page is None:
@@ -123,6 +135,8 @@ def _visit(db, bound, url, browser_factory, api_hosts, clock, sleep, before_open
 
 
 def _verify(db, bound, page, user, note_id, fetched_at, clock) -> NoteDetail:
+    if page.status == 0 or page.status >= 500:
+        raise XhsPaused("browser")
     result = read_note(page.html, note_id)
     if result.problem is NoteProblem.UNREADABLE:
         raise XhsPaused("page_changed")
@@ -137,7 +151,7 @@ def _verify(db, bound, page, user, note_id, fetched_at, clock) -> NoteDetail:
         if now - datetime.fromisoformat(fetched_at) > timedelta(days=1):
             expire_tokens(db, [note_id], not_after=fetched_at, now=now.isoformat())
             raise XhsPaused("link_expired", token_time=fetched_at)
-        raise VideoUnavailableError("笔记不可用")
+        raise _unavailable("笔记已删除、设为私密或不可访问")
     if result.note is None:
         raise XhsPaused("page_changed")
     return result.note

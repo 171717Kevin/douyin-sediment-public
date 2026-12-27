@@ -29,8 +29,8 @@ def literal_markdown(text: str) -> str:
     text = re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", "", text)
     lines = []
     for line in text.split("\n"):
-        line = re.sub(r"([\\`*\[\]<#$^])", r"\\\1", line.lstrip())
-        if line.startswith(("---", ">")) or re.fullmatch(r"-+\s*", line):
+        line = re.sub(r"([\\`*_|\[\]<#$^])", r"\\\1", line.lstrip())
+        if line.startswith(("---", ">")) or re.fullmatch(r"(?:-+|=)\s*", line):
             line = "\\" + line
         # 连续三个等号也不能留下可配对的高亮标记。
         line = re.sub(r"%{2,}|={2,}|~{2,}", lambda m: "".join("\\" + c for c in m[0]), line)
@@ -102,7 +102,8 @@ def render_xhs_source(
         XIAOHONGSHU.label,
         canonical,
         note_id,
-        author,
+        # 属性里的双方括号会被 Obsidian 当成链接。
+        author.replace("[[", "［［").replace("]]", "］］"),
         captured,
         duration,
         topics,

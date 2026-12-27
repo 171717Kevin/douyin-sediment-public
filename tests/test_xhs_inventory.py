@@ -140,3 +140,18 @@ def test_refresh_finds_checked_token_after_old_page(tmp_path):
     browser = create()
     assert browser.run().read == 2
     assert inv.note_token(db, second)[0] == "SYNTHETIC_TOKEN"
+
+
+def test_run_with_unread_items_is_no_proof_of_removal(tmp_path):
+    from douyin_wiki import xhs_inventory as inv
+    from douyin_wiki.adapters.xiaohongshu_favorites import CollectPage, XhsNote
+
+    db = open_xhs_state(tmp_path)
+    before, start, end = (f"2025-01-0{day}T00:00:00+00:00" for day in (1, 2, 3))
+    note = XhsNote("a" * 24, "题", "作者", True, "", "")
+    for skipped in (1, 0):
+        run = inv.XhsRun(frozenset(), False, 10)
+        run.add_page(CollectPage("", "", False, (note,), skipped))
+        inv.save_run(db, "bound", run, start, end)
+        assert run.outcome() == "complete"
+        assert inv.complete_run_since(db, before) is (skipped == 0)

@@ -183,3 +183,26 @@ def test_read_only_and_title(tmp_path):
 def test_missing_database(tmp_path):
     with pytest.raises(KeyError):
         import_batch.batch_platform(Database(tmp_path / "fresh.sqlite3"), "missing")
+
+
+@pytest.mark.parametrize("platform,mark", [(DOUYIN, "dy"), (XIAOHONGSHU, "xhs")])
+def test_title_that_looks_like_failure_is_kept(platform, mark):
+    work = "7" * 19 if mark == "dy" else ID
+    row = f"- [x] 🆕 ❌ 误区 · @作者 · [▶](<https://example.invalid/>) ^{mark}{work}\n"
+    text = apply_import_status(row, work, failures=1, platform=platform)
+    text = apply_import_status(text, work, source="来源", platform=platform)
+    assert "❌ 误区 · @作者" in text and "失败" not in text
+
+
+def test_name_reserved_by_unfinished_write_of_other_platform(tmp_path, monkeypatch):
+    x, dy = service(tmp_path), service(tmp_path, DOUYIN)
+    batch = start(x)
+    with monkeypatch.context() as patch:
+        patch.setattr(import_batch, "_publish_file", lambda *args: (_ for _ in ()).throw(OSError()))
+        with pytest.raises(OSError):
+            commit(x, batch)
+    other = "7" * 19
+    dy_batch = start(dy, ROW.replace(f"^xhs{ID}", f"^dy{other}"))
+    dy_path = commit(dy, dy_batch, other)
+    assert dy_path.name == f"来源-{other}.md"
+    assert commit(x, batch).name == "来源.md"

@@ -86,7 +86,7 @@ def test_literal():
 - \[ \] 任务
 \`\`\`
 \%\% \=\= \~\~ \^块
-|表|
+\|表\|
 \* \$ """
         + "\\\\"
     )
@@ -108,3 +108,18 @@ def test_dashes_do_not_turn_previous_line_into_heading(line):
     from douyin_wiki.xhs_source import literal_markdown
 
     assert literal_markdown(f"甲\n{line}") == f"甲\n\\{line}"
+
+
+@pytest.mark.parametrize(
+    "raw,safe",
+    [("甲\n=", "甲\n\\="), ("___", r"\_\_\_"), ("__b__", r"\_\_b\_\_"), ("|-|", r"\|-\|")],
+)
+def test_structure_marks_stay_literal(raw, safe):
+    from douyin_wiki.xhs_source import literal_markdown
+
+    assert literal_markdown(raw) == safe
+
+
+def test_author_property_is_not_a_link():
+    md = render(author="[[页面]]").markdown
+    assert yaml.safe_load(md.split("---")[1])["author"] == ["［［页面］］"]
