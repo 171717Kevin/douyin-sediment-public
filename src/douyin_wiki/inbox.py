@@ -3,6 +3,7 @@
 import fcntl
 import os
 import re
+import sqlite3
 import tempfile
 from collections.abc import Callable
 from dataclasses import replace
@@ -24,8 +25,6 @@ _TASK = re.compile(r"^\s*- \[([ xX])\] ")
 # Only headings the tool writes: "2026-11-24 清点" groups and legacy "2026-11" months.
 _GROUP = re.compile(r"^## (\d{4}-\d{2}-\d{2} 清点|\d{4}-(?:0[1-9]|1[0-2]))（\d+ 条）$")
 _LINK = re.compile(r"\[▶\]\((?:<[^>]*>|[^)]*)\)")
-_UNAVAILABLE = re.compile(r"^(?:🆕 )?(?:🖼 )?⚠️ 不可用(?:（| · )")
-_IMPORTED = re.compile(r"^(?:🆕 )?(?:🖼 )?✅ ")
 _REFRESH_RETRIES = 3
 
 
@@ -136,7 +135,7 @@ def _merge(
 
     checked_count = sum(checked for _, checked in rows.values())
     checked_count += sum(item.checked for item in new.values())
-    imported_count = sum(bool(_IMPORTED.match(_TASK.sub("", lines[i], count=1))) for i in rows)
+    imported_count = sum(is_imported_row(lines[i], platform) for i in rows)
     imported_count += sum(item.status == "imported" for item in new.values())
     total = len(rows) + len(new)
     summary = _summary(
@@ -244,8 +243,34 @@ def row_remark(row: str, *, platform: Platform = DOUYIN) -> str:
     return _block(platform).sub("", match[1]).strip()
 
 
-def is_unavailable_row(row: str) -> bool:
-    return bool(_UNAVAILABLE.match(_TASK.sub("", row, count=1)))
+@cache
+def _prefix(platform: Platform) -> re.Pattern[str]:
+    icon = r"(?:🖼|🎬) " if platform.key == "xiaohongshu" else "🖼 "
+    status = r"✅ 已入库 · |⚠️ 不可用(?:（[^）]*）)? ?· |❌ 失败 [0-9]+ 次[^·]*· "
+    # 清点可能把状态写在图标前，导入统一写在图标后。
+    after = rf"(?(icon)|(?P<after>{icon})?)" if platform.key == "xiaohongshu" else ""
+    return re.compile(
+        rf"^(?P<new>🆕 )?(?P<icon>{icon})?(?:(?P<status>{status}){after})?"
+    )
+
+
+def _parts(body: str, platform: Platform) -> tuple[str, str, str]:
+    match = _prefix(platform).match(body)
+    assert match is not None
+    icon = match["icon"] or match.groupdict().get("after") or ""
+    return (match["new"] or "") + icon, match["status"] or "", body[match.end():]
+
+
+def row_title(row: str, platform: Platform) -> str:
+    return _parts(_TASK.sub("", row, count=1), platform)[2].split(" · ", 1)[0]
+
+
+def is_imported_row(row: str, platform: Platform = DOUYIN) -> bool:
+    return _parts(_TASK.sub("", row, count=1), platform)[1].startswith("✅ ")
+
+
+def is_unavailable_row(row: str, platform: Platform = DOUYIN) -> bool:
+    return _parts(_TASK.sub("", row, count=1), platform)[1].startswith("⚠️ ")
 
 
 def apply_import_status(
@@ -258,9 +283,9 @@ def apply_import_status(
         if row_id != work_id:
             continue
         line = lines[index]
-        if unavailable and is_unavailable_row(line):
+        if unavailable and is_unavailable_row(line, platform):
             break
-        if source and _IMPORTED.match(_TASK.sub("", line, count=1)):
+        if source and is_imported_row(line, platform):
             break
         if source and ("[[" + source + "]]") not in line:
             link = _LINK.search(line)
@@ -271,23 +296,21 @@ def apply_import_status(
         check = _TASK.match(line)
         assert check is not None
         body = line[check.end() :]
-        markers = re.match(r"^(?:🆕 )?(?:🖼 )?", body)
-        assert markers is not None
-        body = re.sub(r"^❌ 失败 [0-9]+ 次[^·]* · ", "", body[markers.end() :])
+        markers, _, body = _parts(body, platform)
         prefix = check[0]
         if failures >= 2:
             prefix = re.sub(r"\[[xX]\]", "[ ]", prefix)
         status = "✅ 已入库 · " if source else f"❌ 失败 {failures} 次 · "
         if unavailable:
             status = "⚠️ 不可用 · "
-        lines[index] = prefix + markers[0] + status + body
+        lines[index] = prefix + markers + status + body
         break
     return _update_status_counts("".join(lines), platform)
 
 
 def _update_status_counts(output: str, platform: Platform) -> str:
     rows = checklist_rows(output, platform=platform)
-    imported = sum(bool(_IMPORTED.match(_TASK.sub("", row, count=1))) for row in rows.values())
+    imported = sum(is_imported_row(row, platform) for row in rows.values())
     checked = len(parse_selection(output, platform=platform))
     return re.sub(
         r"^(> 更新于 .*? · 已勾选 )\d+ · 已入库 \d+",
@@ -315,7 +338,7 @@ def restore_imported_rows(
         link = _LINK.search(body)
         marker = _block(platform).search(body)
         annotation = f" → [[{sources[work_id]}]]"
-        if _IMPORTED.match(body):
+        if is_imported_row(line, platform):
             position = link.end() if link else body.find(annotation)
             if position < 0 or not body.startswith(annotation, position):
                 raise ChecklistConflict(f"作品 {work_id} 的清单链接已经改变")
@@ -327,3 +350,21 @@ def restore_imported_rows(
     if seen != sources.keys():
         raise ChecklistConflict("撤销所需的清单条目已被移除")
     return _update_status_counts("".join(lines), platform)
+
+
+def sync_import_rows(text: str, rows: list[sqlite3.Row], platform: Platform) -> str:
+    for item in rows:
+        if item["state"] in {"skipped", "imported"} and item["source_name"]:
+            text = apply_import_status(
+                text, item["work_id"], source=Path(item["source_name"]).stem,
+                platform=platform,
+            )
+        elif item["state"] == "unavailable":
+            text = apply_import_status(
+                text, item["work_id"], unavailable=True, platform=platform
+            )
+        elif item["state"] == "failed":
+            text = apply_import_status(
+                text, item["work_id"], failures=item["failure_no"], platform=platform
+            )
+    return text

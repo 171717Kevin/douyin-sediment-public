@@ -3,6 +3,7 @@
 import os
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 
@@ -159,8 +160,10 @@ def clear_pause(conn: sqlite3.Connection) -> None:
 
 class XhsRun:
     def __init__(
-        self, known: frozenset[str], last_complete: bool, limit: int, max_seconds: int = 1800
+        self, known: frozenset[str], last_complete: bool, limit: int, max_seconds: int = 1800,
+        wanted: frozenset[str] = frozenset(),
     ):
+        self._wanted = set(wanted)
         self._known = known
         self._last_complete = last_complete
         self._limit = limit
@@ -172,6 +175,7 @@ class XhsRun:
         self._new_count = 0
         self._notes: dict[str, XhsNote] = {}
         self.stop: StopReason | None = None
+        self.skipped = 0
 
     @property
     def notes(self) -> list[XhsNote]:
@@ -185,9 +189,12 @@ class XhsRun:
             return
 
         self._requested.add(page.requested_cursor)
+        self.skipped += page.skipped
         self._idle = 0
         self._expected = page.next_cursor
         for note in page.notes:
+            if note.xsec_token:
+                self._wanted.discard(note.note_id)
             previous = self._notes.get(note.note_id)
             if previous is None:
                 self._new_count += note.note_id not in self._known
@@ -202,6 +209,7 @@ class XhsRun:
             self.stop = StopReason.LIMIT
         elif (
             self._last_complete
+            and not self._wanted
             and page.notes
             and all(note.note_id in self._known for note in page.notes)
         ):
@@ -298,10 +306,18 @@ def save_run(
                token = excluded.token, fetched_at = excluded.fetched_at""",
             ((n.note_id, n.xsec_token, finished_at) for n in notes if n.xsec_token),
         )
+        # 本次仍见到这条收藏，不能因令牌为空把它判为已消失。
+        conn.executemany(
+            "UPDATE xhs_tokens SET fetched_at=? WHERE note_id=? AND token=''",
+            ((finished_at, n.note_id) for n in notes if not n.xsec_token),
+        )
+        # 有条目没认出来时，仍算读到末尾，但不能用来证明某条收藏已经消失。
+        skipped_end = run.stop is StopReason.END and run.skipped
+        stop_reason = "end_skipped" if skipped_end else run.stop.value
         conn.execute(
             """INSERT INTO xhs_runs (started_at, finished_at, outcome, stop_reason, read_count)
                VALUES (?, ?, ?, ?, ?)""",
-            (started_at, finished_at, run.outcome(), run.stop.value, len(notes)),
+            (started_at, finished_at, run.outcome(), stop_reason, len(notes)),
         )
         if run.paused:
             write_pause(conn, XhsPause(run.stop, finished_at, account_key))
@@ -313,3 +329,55 @@ def save_run(
 def clear_tokens(db: Database) -> None:
     with db.connect() as conn:
         conn.execute("DELETE FROM xhs_tokens")
+
+
+def note_record(db: Database, note_id: str) -> tuple[str, str, bool] | None:
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT title, author, is_video FROM xhs_notes WHERE note_id=?", (note_id,)
+        ).fetchone()
+    return (row[0], row[1], bool(row[2])) if row else None
+
+
+def note_token(db: Database, note_id: str) -> tuple[str, str] | None:
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT token, fetched_at FROM xhs_tokens WHERE note_id=?", (note_id,)
+        ).fetchone()
+    return (row[0], row[1]) if row else None
+
+
+def expire_tokens(db: Database, note_ids, *, not_after: str, now: str) -> None:
+    cutoff = datetime.fromisoformat(not_after)
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for key in note_ids:
+            row = conn.execute(
+                "SELECT fetched_at FROM xhs_tokens WHERE note_id=?", (key,)
+            ).fetchone()
+            if row is None or datetime.fromisoformat(row[0]) <= cutoff:
+                conn.execute(
+                    "INSERT OR REPLACE INTO xhs_tokens VALUES (?, '', ?)",
+                    (key, now),
+                )
+
+
+def complete_run_since(db: Database, when: str) -> bool:
+    cutoff = datetime.fromisoformat(when)
+    with db.connect() as conn:
+        runs = conn.execute(
+            "SELECT started_at FROM xhs_runs "
+            "WHERE outcome='complete' AND stop_reason IS NOT 'end_skipped'"
+        )
+        return any(datetime.fromisoformat(row[0]) > cutoff for row in runs)
+
+
+def last_open(db: Database) -> float | None:
+    with db.connect() as conn:
+        row = conn.execute("SELECT value FROM xhs_meta WHERE key='last_open'").fetchone()
+    return float(row[0]) if row else None
+
+
+def set_last_open(db: Database, now: float) -> None:
+    with db.connect() as conn:
+        conn.execute("INSERT OR REPLACE INTO xhs_meta VALUES ('last_open', ?)", (str(now),))

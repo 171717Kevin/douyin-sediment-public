@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
@@ -243,15 +243,19 @@ def _collect(rows: list, requested: str, cursor: str, more: bool) -> CollectPage
         note = _note(row)
         if note is None:
             skipped += 1
-        else:
-            notes.setdefault(note.note_id, note)
+        elif note.xsec_token or note.note_id not in notes:
+            notes[note.note_id] = note
     return CollectPage(requested, cursor, more, tuple(notes.values()), skipped)
 
 
 def to_checklist_item(note: XhsNote) -> ChecklistItem:
+    title = note.title
+    # 清单的状态和标题写在同一行，标题开头不能和状态一样。
+    if re.match(r"\s*(?:✅ 已入库|⚠️ 不可用|❌ 失败)", title):
+        title = f"标题：{title.strip()}"
     return ChecklistItem(
         work_id=note.note_id,
-        title=note.title,
+        title=title,
         author=note.author,
         url=f"https://www.xiaohongshu.com/explore/{note.note_id}",
         media_label=note.media_label,
@@ -294,23 +298,34 @@ def _unwrap(value):
     return value
 
 
-def read_first_page(html: str, user_id: str) -> CollectPage | Rejection | None:
+def _initial_state(html: str) -> dict:
     parser = _InitialState()
+    parser.feed(html)
+    parser.close()
+    if parser.payload is None:
+        raise ValueError("缺少页面状态")
+    data = _LITERAL.sub(lambda m: m[1] or ("null" if m[2] else ""), parser.payload)
+    return json.loads(data)
+
+
+def _owner(user: dict) -> str | None:
+    if _unwrap(user.get("loggedIn")) is False:
+        return None
+    info = _unwrap(user["userInfo"])
+    if _unwrap(info.get("guest")) is True:
+        return None
+    value = _unwrap(info["userId"])
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def read_first_page(html: str, user_id: str) -> CollectPage | Rejection | None:
     try:
-        parser.feed(html)
-        parser.close()
-        if parser.payload is None:
-            return Rejection.DATA
-        data = _LITERAL.sub(lambda m: m[1] or ("null" if m[2] else ""), parser.payload)
-        user = _unwrap(json.loads(data)["user"])
-        info = _unwrap(user["userInfo"])
+        user = _unwrap(_initial_state(html)["user"])
         tab = _unwrap(user["activeTab"])
         subtab = _unwrap(user["activeSubTab"])
         index = tab["index"]
         if (
-            _unwrap(user.get("loggedIn")) is False
-            or info.get("guest") is True
-            or info["userId"] != user_id
+            _owner(user) != user_id
             or _unwrap(user["currentPageUserId"]) != user_id
             or (tab["query"], subtab["query"]) != _TABS
             or type(index) is not int
@@ -337,4 +352,5 @@ def read_first_page(html: str, user_id: str) -> CollectPage | Rejection | None:
     if not rendered:
         return None
     page = _collect(rendered, "", cursor, more)
+    page = replace(page, skipped=page.skipped + len(rows) - len(rendered))
     return page if page.notes else Rejection.DATA

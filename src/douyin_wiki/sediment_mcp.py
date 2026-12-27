@@ -5,22 +5,23 @@ import base64
 import json
 import os
 import random
+import re
 import tempfile
 import time
-from dataclasses import asdict
 from datetime import datetime
 from functools import cache
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
 
-from . import xhs_mcp
+from . import xhs_import, xhs_mcp
 from .adapters.egress import ledger as egress_ledger
 from .config import load_config
 from .database import Database
 from .errors import CollectionPausedError, ImportPreparationStopped
 from .favorites import refresh_favorites as update_favorites_checklist
 from .favorites_models import FavoriteInventory
-from .import_batch import PREPARE_ERRORS, ImportBatches, ImportConflict
+from .import_batch import PREPARE_ERRORS, ImportBatches, ImportConflict, batch_platform
 from .import_undo import ImportUndo, write_batch_report
 from .inbox import ChecklistConflict, checklist_rows, row_remark
 from .mcp_server import DouyinWikiMCP
@@ -33,6 +34,7 @@ from .sediment_guard import (
     protected_vaults,
 )
 from .sediment_mcp_upgrade import upgrade_tool
+from .sediment_platforms import XIAOHONGSHU
 from .sediment_state import UpgradeError
 from .service import DouyinWikiService
 from .source_writer import render_source, save_source
@@ -41,17 +43,17 @@ mcp = DouyinWikiMCP(
     "抖音沉淀工具",
     instructions=(
         "在 Obsidian 勾选后调用 start_selected_batch，然后用 get_import_context 逐条取文本，"
-        "用 submit_import_source 提交。提交前必须逐段校对逐字稿："
+        "用 submit_import_source 提交。提交前必须逐段校对逐字稿或图片文字："
         "只改识别错字，删除水印和平台界面文字，"
         "通过 corrections 提交改过的段落，不改写、不删减、不润色。"
-        "每条都要写要点（3–7 条）和原文片段（一般 3–8 条，逐字摘自校对后的逐字稿），"
+        "每条都要写要点（3–7 条）和原文片段（一般 3–8 条，逐字摘自原文或校对后的文字），"
         "做法与工具有就写；没有实质内容时按 no_content 提交。"
         "提交被拒时，按返回的原因修正后重交，不得删减已写好的要点、片段或校对来绕过检查。"
         "get_import_context 的 remark 是用户在清单里写的备注，只作理解参考，"
         "不要原样写进来源笔记，「我的备注」留给用户本人。"
         "遇到暂停等用户处理后调用 resume_import_batch。"
         "先展示 prepare_batch_undo 的范围，得到用户确认后才调用 undo_batch。"
-        "主题整合由用户另行发起。"
+        "主题整合由用户另行发起。" + xhs_import.INSTRUCTIONS
     ),
 )
 
@@ -103,6 +105,7 @@ class Runtime:
                     "升级失败，已恢复到升级前的数据，Vault 没有改动。原因：无法打开或初始化状态库。"
                 )
             self.batches = ImportBatches(Database(database), vault)
+            self.xhs_batches = ImportBatches(self.batches.db, vault, XIAOHONGSHU)
             flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW
             with os.fdopen(os.open(lock, flags, 0o600), "a") as handle:
                 os.fchmod(handle.fileno(), 0o600)
@@ -115,8 +118,17 @@ class Runtime:
         egress_ledger.use(root / "egress-hosts.json")
         self.upgrade_notice = self.batches.upgrade_notice
         self.undo = ImportUndo(self.batches)
+        self.xhs_undo = ImportUndo(self.xhs_batches)
+        self.xhs_task: asyncio.Task | None = None
         self._gate = asyncio.Lock()
         self._next_fetch = 0.0
+
+    def batches_for(self, batch_id: str) -> ImportBatches:
+        platform = batch_platform(self.batches.db, batch_id)
+        return self.xhs_batches if platform == XIAOHONGSHU else self.batches
+
+    def undo_for(self, batch_id: str) -> ImportUndo:
+        return self.xhs_undo if self.batches_for(batch_id) is self.xhs_batches else self.undo
 
     def now(self) -> datetime:
         return datetime.now(ZoneInfo("Asia/Singapore"))
@@ -171,9 +183,8 @@ class Runtime:
             Path(staged).unlink(missing_ok=True)
 
     def evidence_path(self, batch_id: str, work_id: str) -> Path:
-        if not work_id.isascii() or not work_id.isdigit():
+        if not re.fullmatch(self.batches_for(batch_id).platform.id_pattern, work_id):
             raise ValueError("作品 ID 无效")
-        # Batch ID is validated by looking it up before this method is called.
         return self.root / f"{batch_id}-{work_id}.json"
 
 
@@ -223,46 +234,45 @@ async def refresh_favorites() -> dict:
 
 
 @_tool
-def start_selected_batch() -> dict:
-    runtime = _runtime()
-    checked = xhs_mcp.checked_count(runtime.batches.vault)
-    batch = runtime.batches.start_selected_batch()
-    if batch and not batch.pending:
-        result = _finish_status(runtime, batch.id)
-    else:
-        result = asdict(batch) if batch else {"pending": []}
-    return xhs_mcp.with_checked_count(result, checked)
+def start_selected_batch(platform: Literal["douyin", "xiaohongshu"] | None = None) -> dict:
+    """用户说「处理已勾选的小红书」时传 platform="xiaohongshu"，否则默认优先抖音。"""
+    return xhs_import.start(_runtime(), platform, _finish_status)
 
 
 @_tool
 def get_import_batch(batch_id: str) -> dict:
-    return asdict(_runtime().batches.get_import_batch(batch_id))
+    batches = _runtime().batches_for(batch_id)
+    return xhs_import.status(batches, batches.get_import_batch(batch_id))
 
 
 @_tool
 async def get_import_context(batch_id: str) -> dict:
+    """暂停时原样转告 pause_message。link_expired 先等用户说刷新，刷新完再等用户说继续。"""
     runtime = _runtime()
     async with runtime._gate:
-        batch = runtime.batches.get_import_batch(batch_id)
+        batches = runtime.batches_for(batch_id)
+        batch = batches.get_import_batch(batch_id)
         if batch.pause_reason:
-            return asdict(batch)
+            return xhs_import.status(batches, batch)
         if not batch.pending:
-            # Writes the report if a pause kept it from being written when the last work ended.
             return _finish_status(runtime, batch_id)
         work_id = batch.pending[0]
         path = runtime.evidence_path(batch_id, work_id)
+        if batches is runtime.xhs_batches and not path.is_file():
+            stopped = await xhs_import.prepare(runtime, batch, path)
+            if stopped is not None:
+                return _finish_status(runtime, batch_id) | stopped
         remaining = runtime._next_fetch - time.monotonic()
-        if remaining > 0 and not path.is_file():
+        if batches is runtime.batches and remaining > 0 and not path.is_file():
             await asyncio.sleep(remaining)
-            # Another session may have paused or advanced the batch during the wait.
-            batch = runtime.batches.get_import_batch(batch_id)
+            batch = batches.get_import_batch(batch_id)
             if batch.pause_reason:
-                return asdict(batch)
+                return xhs_import.status(batches, batch)
             if not batch.pending:
                 return _finish_status(runtime, batch_id)
             work_id = batch.pending[0]
             path = runtime.evidence_path(batch_id, work_id)
-        if not path.is_file():
+        if batches is runtime.batches and not path.is_file():
             snapshot = FavoriteInventory.model_validate_json(
                 (runtime.root / "inventory.json").read_text()
             )
@@ -314,23 +324,26 @@ REMARK_USAGE = (
 
 def _current_remark(runtime: Runtime, batch_id: str, work_id: str) -> str:
     """Read the remark from the latest checklist, falling back to the row saved at batch start."""
-    batches = runtime.batches
+    batches = runtime.batches_for(batch_id)
     batches.verify_path(batches.checklist)
     try:
-        row = checklist_rows(batches.checklist.read_text()).get(work_id)
+        row = checklist_rows(batches.checklist.read_text(), platform=batches.platform).get(work_id)
     except (OSError, ValueError, ChecklistConflict):  # ValueError covers bad UTF-8
         row = None
     if row is None:
         row = batches.original_row(batch_id, work_id)
-    return row_remark(row)
+    return row_remark(row, platform=batches.platform)
 
 
 @_tool
 async def resume_import_batch(batch_id: str) -> dict:
     runtime = _runtime()
     async with runtime._gate:
-        runtime.batches.resume_batch(batch_id)
-        # If nothing is left, resuming is what finishes the batch and writes its report.
+        batches = runtime.batches_for(batch_id)
+        if batches is runtime.xhs_batches:
+            stopped = xhs_import.resume(runtime, batch_id)
+            return _finish_status(runtime, batch_id) | stopped
+        batches.resume_batch(batch_id)
         return _finish_status(runtime, batch_id)
 
 
@@ -357,8 +370,9 @@ def submit_import_source(
     - actions：做法与工具，视频里提到的可执行步骤和工具；没有就不传，不要编造。
       涉及投资、医疗、法律、安全时设 sensitive_guidance=True，只记录作者说法。
     - excerpts：原文片段，一般 3–8 条，只选值得回看的位置。每条是 [秒数, 原话]，
-      原话必须逐字出现在校对后的逐字稿里。视频的秒数取该片段的 start_ms/1000；
+      视频口播必须逐字出现在校对后的逐字稿里。秒数取该片段的 start_ms/1000；
       图文没有时间戳，秒数填 0，笔记里显示为「原文摘录」。
+      小红书也可以摘自 body 或图片文字，秒数填 0。body 不可校对。
     - corrections：逐段校对的结果，{段落 id: 校对后的整段文字}，只提交改过的段落。
       只改形近或同音错字，删除水印和平台界面文字（公众号号码、阅读数、「AI 摘要」等），
       不改写、不删减正文、不润色。整段都是界面文字或水印且不超过 40 字时，
@@ -371,45 +385,22 @@ def submit_import_source(
     - no_content：纯音乐或没有实质信息时设 True，此时可不填要点和原文片段。
     """
     runtime = _runtime()
-    batch = runtime.batches.get_import_batch(batch_id)
+    batches = runtime.batches_for(batch_id)
+    batch = batches.get_import_batch(batch_id)
     if work_id not in batch.work_ids or batch.pause_reason:
         raise ImportConflict("该作品不在可处理批次中")
     path = runtime.evidence_path(batch_id, work_id)
     evidence = json.loads(path.read_text())
     data = evidence["text"]
-    corrections = corrections or {}
-    if not corrections.keys() <= {str(item["id"]) for item in data["segments"]}:
-        raise ValueError("校对只允许修改已提供的片段")
-    removed = []
-    for item in data["segments"]:
-        corrected = corrections.get(str(item["id"]))
-        if corrected is not None and not corrected.strip():
-            if len(item["text"].strip()) > REMOVABLE_LENGTH:
-                raise ValueError(
-                    f"段落 {item['id']} 超过 {REMOVABLE_LENGTH} 字，不能清空；"
-                    f"只有 {REMOVABLE_LENGTH} 字以内的整段界面文字或水印可以删除，"
-                    "长段落请只删去其中的水印"
-                )
-            removed.append(item["text"].strip())
-    texts = [corrections.get(str(item["id"]), item["text"]) for item in data["segments"]]
-    if "/note/" in evidence["url"]:
-        transcript = "\n\n".join(text.strip() for text in texts if text.strip())
-    else:
-        transcript = join_spoken_segments(texts)
-    if not no_content and transcript.strip():
-        if not takeaways:
-            raise ValueError("缺少要点：请写 3–7 条要点；没有实质内容时按 no_content 提交")
-        if not excerpts:
-            raise ValueError("缺少原文片段：请从校对后的逐字稿里逐字摘 3–8 条")
-    source = render_source(
-        work_id=work_id,
+    texts, removed = xhs_import.corrected_segments(
+        data, corrections, no_content, takeaways, excerpts
+    )
+    fields = dict(
         title=data["title"],
         author=data["author"],
-        url=evidence["url"],
         captured=datetime.fromisoformat(evidence["captured"]),
         duration_seconds=data["duration_seconds"],
         summary=summary,
-        transcript=transcript,
         excerpts=[(int(seconds), quote) for seconds, quote in excerpts or []],
         takeaways=tuple(takeaways or []),
         actions=tuple(actions or []),
@@ -423,15 +414,22 @@ def submit_import_source(
         },
         removed=tuple(removed),
     )
-    saved = save_source(runtime.batches, batch_id, source)
+    if batches is runtime.xhs_batches:
+        source = xhs_import.render(work_id, data, texts, **fields)
+    else:
+        url = evidence["url"]
+        transcript = (
+            "\n\n".join(t.strip() for t in texts if t.strip())
+            if "/note/" in url else join_spoken_segments(texts)
+        )
+        source = render_source(work_id=work_id, url=url, transcript=transcript, **fields)
+    saved = save_source(batches, batch_id, source)
     return {**_finish_status(runtime, batch_id), "source": str(saved)}
 
 
-REMOVABLE_LENGTH = 40
-
-
 def _finish_status(runtime: Runtime, batch_id: str) -> dict:
-    batch = runtime.batches.get_import_batch(batch_id)
+    batches = runtime.batches_for(batch_id)
+    batch = batches.get_import_batch(batch_id)
     report = None
     # A paused batch is not finished, even if another session completed its last work.
     if not batch.pending and not batch.pause_reason:
@@ -439,11 +437,11 @@ def _finish_status(runtime: Runtime, batch_id: str) -> dict:
             json.loads(item.read_text())["media_seconds"]
             for item in runtime.root.glob(f"{batch_id}-*.json")
         )
-        report = write_batch_report(runtime.batches, batch_id, runtime.now(), f"{elapsed:.1f} 秒")
+        report = write_batch_report(batches, batch_id, runtime.now(), f"{elapsed:.1f} 秒")
         if report is None:
             # Another session paused the batch after the check above; report that state.
-            batch = runtime.batches.get_import_batch(batch_id)
-    result = asdict(batch)
+            batch = batches.get_import_batch(batch_id)
+    result = xhs_import.status(batches, batch)
     if report is not None:
         result["report"] = str(report)
     return result
@@ -451,7 +449,7 @@ def _finish_status(runtime: Runtime, batch_id: str) -> dict:
 
 @_tool
 def prepare_batch_undo(batch_id: str) -> dict:
-    preview = _runtime().undo.prepare_batch_undo(batch_id)
+    preview = _runtime().undo_for(batch_id).prepare_batch_undo(batch_id)
     result = {
         "files": [str(path) for path in preview.files],
         "trash": str(preview.trash),
@@ -466,7 +464,7 @@ def prepare_batch_undo(batch_id: str) -> dict:
 
 
 def _undone_before(batch_id: str) -> bool:
-    with _runtime().batches.db.connect() as conn:
+    with _runtime().batches_for(batch_id).db.connect() as conn:
         row = conn.execute(
             "SELECT completed FROM import_undo_runs WHERE batch_id=?", (batch_id,)
         ).fetchone()
@@ -475,7 +473,7 @@ def _undone_before(batch_id: str) -> bool:
 
 @_tool
 def undo_batch(batch_id: str, confirmation: str) -> dict:
-    outcome = _runtime().undo.undo_batch_result(batch_id, confirmation)
+    outcome = _runtime().undo_for(batch_id).undo_batch_result(batch_id, confirmation)
     result = {
         "trash": str(outcome.trash),
         "already_undone": outcome.already_undone,

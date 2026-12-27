@@ -6,7 +6,7 @@ import threading
 import time
 from collections import deque
 from contextlib import AsyncExitStack, ExitStack, suppress
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from weakref import WeakKeyDictionary
@@ -38,6 +38,18 @@ _SNAPSHOT = """() => {
     const visible = el => !!el && el.getClientRects().length > 0 &&
         getComputedStyle(el).visibility !== 'hidden';
     const find = selector => [...document.querySelectorAll(selector)].find(visible);
+    // 别人写的正文和标题里也可能出现这些词，不能当成网站的提示。
+    const written = '#noteContainer, .note-item';
+    const warning = /安全验证|安全限制|IP存在风险/;
+    const warns = el => {
+        if (!el || el.matches(written)) return false;
+        const passthrough = getComputedStyle(el).display === 'contents';
+        if (!passthrough && !el.querySelector(written))
+            return el.getClientRects().length > 0 && warning.test(el.innerText);
+        return [...el.childNodes].some(node => node.nodeType === 3
+            ? (passthrough || visible(el)) && warning.test(node.data)
+            : node.nodeType === 1 && warns(node));
+    };
     const unwrap = value => value?._value ?? value;
     const user = unwrap(window.__INITIAL_STATE__?.user);
     const info = unwrap(user?.userInfo);
@@ -55,7 +67,7 @@ _SNAPSHOT = """() => {
         active_subtab: unwrap(user?.activeSubTab)?.query ?? null,
         current_page_user_id: unwrap(user?.currentPageUserId) ?? null,
         verification_visible: !!find('.verify-slider, .captcha-slider, #captcha') ||
-            /安全验证|安全限制|IP存在风险/.test(document.body?.innerText || ''),
+            warns(document.body),
         login_modal_visible: !!find('.login-container, .login-modal, .login-box, ' +
             '.xhs-login-modal.reds-modal-open')
     };
@@ -81,6 +93,13 @@ async def _cleanup(callback, *args, network=False):
             # 代理未正常退出时仍要保存已作出的出站决定。
             XIAOHONGSHU_EGRESS.ledger.flush()
         raise
+
+
+@dataclass(frozen=True)
+class NotePage:
+    status: int
+    final_url: str = field(repr=False)
+    html: str = field(repr=False)
 
 
 class XhsBrowser:
@@ -230,21 +249,39 @@ class XhsBrowser:
                 return
         self._events.append(event)
 
-    async def _navigate(self, url):
-        self._navigation += 1
+    async def _navigate(self, url, *, document=False):
+        # 旧页面仍可用 pushState 冒充目标地址，先销毁旧文档再登记新目标。
+        self._target_url = None
         self._active = 0
+        await self._page.goto("about:blank")
+        self._navigation += 1
         self._target_url = url
         self._loading = True
         try:
-            await self._page.goto(url, wait_until="domcontentloaded")
-        except BaseException:
+            response = await self._page.goto(url, wait_until="domcontentloaded")
+        except BaseException as exc:
             self._active = 0
+            if document and isinstance(exc, Exception):
+                raise RuntimeError("小红书笔记跳转失败") from None
             raise
         finally:
             self._loading = False
             if not self._active:
                 self._target_url = None
-        return self._navigation
+        if not document:
+            return self._navigation
+        if response is None:
+            return NotePage(0, self._page.url, "")
+        try:
+            async with asyncio.timeout(30):
+                html = await response.text()
+        except Exception:
+            _LOG.warning("小红书主文档读取失败")
+            html = ""
+        return NotePage(response.status, response.url, html)
+
+    def open_note(self, url: str, *, timeout=None) -> NotePage:
+        return self._call(self._navigate(url, document=True), timeout=timeout)
 
     def navigate(self, url: str, *, timeout=None) -> int:
         return self._call(self._navigate(url), timeout=timeout)

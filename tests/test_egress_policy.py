@@ -181,3 +181,53 @@ async def test_douyin_preflight_websocket_and_redirect_counts(monkeypatch):
         host: {"media": {"allowed": 1, "denied": 0}}
         for host in ("www.douyin.com", "v.douyinvod.com")
     }
+
+
+@pytest.mark.parametrize("host", ["sns-web-i123.rednotecdn.com", "sns-v8.rednotecdn.com"])
+def test_media_only(host):
+    policy = XIAOHONGSHU.egress
+    assert connect(host, policy) is None
+    assert egress.permitted_url(f"https://{host}/", policy)
+    for url in (
+        f"https://{host}.example.invalid", f"https://a.{host}", f"https://{host}:443",
+        f"https://{host}:80", f"https://user@{host}", f"http://{host}", f"https://{host}.",
+        "https://sns-v1234.rednotecdn.com", "https://sns-web-i.rednotecdn.com",
+    ):
+        assert not egress.permitted_url(url, policy)
+
+
+@pytest.mark.parametrize("status", [461, 471, 429, 200, 302])
+async def test_anonymous_redirect(tmp_path, monkeypatch, caplog, status):
+    policy = replace(XIAOHONGSHU.egress, _ledger=egress.HostLedger())
+    policy.ledger.use(tmp_path / "ledger")
+    calls = []
+
+    def reply(request):
+        calls.append(request.url.path)
+        assert "cookie" not in request.headers and "referer" not in request.headers
+        if len(calls) == 1:
+            return httpx.Response(302, headers={
+                "location": "/next?sig=SYNTHETIC_SIG", "set-cookie": "id=SYNTHETIC_TOKEN"
+            })
+        assert len(calls) == 2
+        return httpx.Response(status, headers={"location": "https://example.invalid"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(reply))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+
+    async def fetch():
+        url = "https://sns-v8.rednotecdn.com/start?sig=SYNTHETIC_SIG"
+        async with egress.media_response(url, policy, headers={}) as response:
+            assert response.status_code == 200
+
+    if status == 302:
+        with pytest.raises(ExternalToolError):
+            await fetch()
+    elif status == 200:
+        await fetch()
+    else:
+        with pytest.raises(egress.CollectionPausedError) as exc:
+            await fetch()
+        assert exc.value.reason == ("rate_limit" if status == 429 else "captcha")
+    assert calls == ["/start", "/next"]
+    assert "SYNTHETIC" not in caplog.text + policy.ledger.path.read_text()

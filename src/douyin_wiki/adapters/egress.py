@@ -153,6 +153,7 @@ class EgressPolicy:
     media_hosts: tuple[str, ...]
     api_hosts: frozenset[str]
     _ledger: HostLedger | None
+    media_pattern: re.Pattern[str] | None = None
 
     @property
     def ledger(self) -> HostLedger:
@@ -174,11 +175,13 @@ XIAOHONGSHU_PAGE_HOSTS = frozenset({
 # The only host whose favorites-list responses the tool may read.
 XIAOHONGSHU_API_HOSTS = frozenset({"webapi.rednote.com"})
 XIAOHONGSHU_EGRESS = EgressPolicy(
-    "xiaohongshu", (), XIAOHONGSHU_PAGE_HOSTS, (), XIAOHONGSHU_API_HOSTS, HostLedger()
+    "xiaohongshu", (), XIAOHONGSHU_PAGE_HOSTS, (), XIAOHONGSHU_API_HOSTS, HostLedger(),
+    # 图片和视频使用编号变化的分发主机，仅允许匿名媒体下载。
+    re.compile(r"(?:sns-web-i|sns-v)[0-9]{1,3}\.rednotecdn\.com"),
 )
 
 
-def _matches_url(url: str, roots: tuple[str, ...]) -> bool:
+def _matches_url(url: str, roots: tuple[str, ...], pattern: re.Pattern[str] | None = None) -> bool:
     if any(ord(char) <= 32 or char == "\\" for char in url):
         return False
     try:
@@ -194,11 +197,13 @@ def _matches_url(url: str, roots: tuple[str, ...]) -> bool:
             return False
     except ValueError:
         return False
+    if pattern and pattern.fullmatch(host):
+        return target.netloc.lower() == host
     return any(host == root or host.endswith("." + root) for root in roots)
 
 
 def permitted_url(url: str, policy: EgressPolicy) -> bool:
-    allowed = _matches_url(url, policy.media_hosts)
+    allowed = _matches_url(url, policy.media_hosts, policy.media_pattern)
     # 抖音的作品地址预检沿用原行为，仅在实际下载时记账。
     if policy.key != "douyin":
         policy.ledger.record(url, allowed, "media")
@@ -231,15 +236,19 @@ async def media_response(url: str, policy: EgressPolicy, *, headers: dict[str, s
     """Stream validated direct media, validating every redirect before sending it."""
     async with httpx.AsyncClient(trust_env=False, timeout=30) as client:
         for _ in range(6):
-            allowed = _matches_url(url, policy.media_hosts)
+            allowed = _matches_url(url, policy.media_hosts, policy.media_pattern)
             policy.ledger.record(url, allowed, "media")
             if not allowed:
                 raise ExternalToolError("拒绝访问未审核的媒体域名")
+            if policy.key != "douyin":
+                client.cookies.clear()
             async with client.stream(
                 "GET", url, headers=headers, follow_redirects=False
             ) as response:
                 if response.status_code == 429:
                     raise CollectionPausedError("rate_limit")
+                if policy.key != "douyin" and response.status_code in (461, 471):
+                    raise CollectionPausedError("captcha")
                 location = response.headers.get("location")
                 if response.is_redirect and location:
                     url = urljoin(url, location)

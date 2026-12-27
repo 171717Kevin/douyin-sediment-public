@@ -65,7 +65,7 @@ _ALERTS = {
     UpdateKind.ACCOUNT_SWITCHED: (
         "> [!danger] ⏸ 已暂停：清点中途换了小红书账号\n"
         "> 换号前读到的 {n} 条已保存，换号之后的内容没有写入。"
-        "请换回原来的账号登录，然后对 Codex 说「继续刷新小红书清单」。v0.4.0 不支持换绑。"
+        "请换回原来的账号登录，然后对 Codex 说「继续刷新小红书清单」。目前不支持换绑。"
     ),
     UpdateKind.FAILED: (
         "> [!danger] ❌ 这次没有读成：{reason}\n"
@@ -73,7 +73,7 @@ _ALERTS = {
     ),
     UpdateKind.MISMATCH: (
         "> [!danger] 当前登录的不是之前绑定的账号\n"
-        "> 清单没有改动。请换回原账号登录；v0.4.0 不支持换绑。"
+        "> 清单没有改动。请换回原账号登录；目前不支持换绑。"
     ),
 }
 
@@ -103,6 +103,10 @@ _SUMMARY = re.compile(
     r" · 本次新增 \d+ · 已勾选 \d+ · 已入库 \d+"
 )
 _REASON_PATTERN = "(?:" + "|".join(map(re.escape, _REASONS.values())) + ")"
+_OLD_ALERTS = [
+    _ALERTS[kind].replace("目前不支持换绑", "v0.4.0 不支持换绑")
+    for kind in (UpdateKind.ACCOUNT_SWITCHED, UpdateKind.MISMATCH)
+]
 _ALERT_PATTERNS = [
     [
         re.compile(
@@ -112,7 +116,7 @@ _ALERT_PATTERNS = [
         )
         for line in template.splitlines()
     ]
-    for template in _ALERTS.values()
+    for template in (*_ALERTS.values(), *_OLD_ALERTS)
 ]
 
 
@@ -172,9 +176,10 @@ def _refresh(text: str, update: XhsChecklistUpdate, updated_at: datetime) -> str
     def header(prefix: list[str], summary: str, total: int) -> list[str]:
         title, kept, body = _split_header(prefix)
         hint = f"> {XIAOHONGSHU.hint}"
+        old = {f"> {line}" for line in XIAOHONGSHU.old_hints}
         user = []
         for line in kept:
-            if _SUMMARY.fullmatch(line) or line in (hint, "暂无收藏"):
+            if _SUMMARY.fullmatch(line) or line in old or line in (hint, "暂无收藏"):
                 continue
             if line or user:
                 user.append(line)

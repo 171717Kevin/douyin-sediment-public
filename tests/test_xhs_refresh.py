@@ -171,7 +171,7 @@ def test_pause_order(browser, stage, count, actions, reason):
         assert (
             "> [!danger] ⏸ 已暂停：清点中途换了小红书账号\n"
             f"> 换号前读到的 {count} 条已保存，换号之后的内容没有写入。"
-            "请换回原来的账号登录，然后对 Codex 说「继续刷新小红书清单」。v0.4.0 不支持换绑。"
+            "请换回原来的账号登录，然后对 Codex 说「继续刷新小红书清单」。目前不支持换绑。"
         ) in text
 
 
