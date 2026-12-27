@@ -237,3 +237,18 @@ async def test_unavailable_reset_by_success(session):
     result = await mcp.get_import_context(batch)
     assert not result["pause_reason"] and not result["pending"]
     assert mcp._runtime().xhs_batches.checklist.read_text().count("不可用") == 2
+
+
+async def test_two_refused_downloads_pause_the_batch(session, monkeypatch):
+    from douyin_wiki import xhs_import
+    from douyin_wiki.errors import ExternalToolError
+
+    async def refused(*args, **kwargs):
+        raise ExternalToolError("拒绝", details={"refused": True})
+
+    batch = await start(session, "single", "single", count=2)
+    monkeypatch.setattr(xhs_import, "prepare_note", refused)
+    first = await mcp.get_import_context(batch)
+    assert first["pause_reason"] is None and len(first["pending"]) == 1
+    second = await mcp.get_import_context(batch)
+    assert second["pause_reason"] == "unavailable_streak" and len(second["pending"]) == 1

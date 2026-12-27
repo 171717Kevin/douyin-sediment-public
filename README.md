@@ -196,6 +196,8 @@ uv run --no-sync python -m douyin_wiki.sediment_auth login
 command = "/绝对路径/douyin-sediment/.venv/bin/python"
 args = ["-B", "-m", "douyin_wiki.sediment_mcp"]
 startup_timeout_sec = 30
+# Codex 默认 60 秒就放弃等待，长视频转写不完，必须调大
+tool_timeout_sec = 1800
 
 [mcp_servers.sediment.env]
 DOUYIN_WIKI_CONFIG = "/绝对路径/config.toml"
@@ -265,7 +267,7 @@ approval_mode = "prompt"
 
 ## 升级和退回
 
-- **从 v0.4.0 升级**：状态库结构没有变，不需要转换数据。先停掉工具，备份整个状态目录，再更新代码。
+- **从 v0.4.0 升级**：状态库结构没有变，不需要转换数据。先停掉工具，备份整个状态目录，更新代码后重新运行 `uv sync`；再建好 `05 知识库/10-原始资料/小红书/`，并给 Codex 配置加上 `tool_timeout_sec = 1800`（见[接入 AI 助手](#接入-ai-助手)）。
 - **退回 v0.4.0**：先处理完或撤销还没完成的小红书批次。v0.4.0 不认识小红书的导入记录，不能继续处理或撤销这些批次；已经写进 Vault 的笔记不受影响。
 - **从 v0.3 升级**：第一次启动时，工具会先备份状态库，再升级旧数据。抖音清单、勾选、备注和旧批次都不变，旧批次可以继续处理和撤销。升级失败时会尝试自动恢复；如果提示「自动恢复没有成功」，请停止使用，并保留提示里写的备份文件。
 - **退回 v0.3**：备份文件是状态目录里的 `backup-v0.3-<日期时间>.sqlite3`。先停掉工具，用它替换 `state.sqlite3`，再启动旧版本。**不要让 v0.3 直接使用升级后的状态库**：它不会报版本错误，但数据结构已经不同。备份之后新增的导入记录不在备份里。

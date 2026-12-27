@@ -29,7 +29,9 @@ def literal_markdown(text: str) -> str:
     text = re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", "", text)
     lines = []
     for line in text.split("\n"):
-        line = re.sub(r"([\\`*_|\[\]<#$^])", r"\\\1", line.lstrip())
+        line = re.sub(r"([\\`*|\[\]<#$^])", r"\\\1", line.lstrip())
+        # 夹在文字中间的下划线不会变成格式，保持原样方便搜索。
+        line = re.sub(r"(?<![^\W_])_|_(?![^\W_])", r"\\_", line)
         if line.startswith(("---", ">")) or re.fullmatch(r"(?:-+|=)\s*", line):
             line = "\\" + line
         # 连续三个等号也不能留下可配对的高亮标记。

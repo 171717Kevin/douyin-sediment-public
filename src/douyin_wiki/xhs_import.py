@@ -114,14 +114,18 @@ async def prepare(runtime, batch, path) -> bool:
         if runtime.xhs_unavailable:
             batches.record_prepare_error(batch.id, work_id, XhsPaused("unavailable_streak"))
         else:
-            if str(exc) == "收藏页里已经找不到":
-                exc.details["user_reason"] = "收藏页里已经找不到"
             batches.record_prepare_error(batch.id, work_id, exc)
             runtime.xhs_unavailable = True
         return False
-    except ExternalToolError:
-        reason = "图片或视频下载、识别失败"
-        failure = ExternalToolError(reason, details={"user_reason": reason})
+    except ExternalToolError as exc:
+        # 媒体服务器连续拒绝访问，可能是账号或网络受限，和连续打不开同样处理。
+        refused = exc.details.get("refused", False)
+        if refused and runtime.xhs_unavailable:
+            failure = XhsPaused("unavailable_streak")
+        else:
+            reason = "图片或视频下载、识别失败"
+            failure = ExternalToolError(reason, details={"user_reason": reason})
+            runtime.xhs_unavailable = runtime.xhs_unavailable or refused
         batches.record_prepare_error(batch.id, work_id, failure)
         return False
     runtime.xhs_unavailable = False
